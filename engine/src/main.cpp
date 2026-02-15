@@ -30,6 +30,7 @@ const int SAMPLE_RATE = 48000;
 const int SAMPLES_PER_FRAME = 960;  // 20ms at 48kHz
 const int SEND_TIMEOUT_MS = 100;  // Socket send timeout to prevent blocking
 const int MAX_SILENT_SEND_SEC = 30;  // Allow 30s of backpressure before disconnect (increased from 2s)
+const int RMS_LOG_INTERVAL_SEC = 5;  // Log RMS/peak every 5 seconds
 
 enum DeviceType {
     DEVICE_MIC,
@@ -102,6 +103,179 @@ SendResult send_all_with_timeout(SOCKET socket, const char* data, int length, co
     return SEND_OK;
 }
 
+// Helper function to get environment variable (Windows-specific)
+std::string get_env_var(const char* name) {
+    char* buf = nullptr;
+    size_t sz = 0;
+    if (_dupenv_s(&buf, &sz, name) == 0 && buf != nullptr) {
+        std::string result(buf);
+        free(buf);
+        return result;
+    }
+    return "";
+}
+
+// Helper function to convert wide string to narrow string
+std::string wstring_to_string(const std::wstring& wstr) {
+    if (wstr.empty()) return std::string();
+    int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
+    std::string str(size_needed, 0);
+    WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &str[0], size_needed, NULL, NULL);
+    return str;
+}
+
+// Enumerate and optionally select a specific audio device by name or ID
+IMMDevice* select_audio_device(IMMDeviceEnumerator* pEnumerator, DeviceType device_type) {
+    EDataFlow dataFlow = (device_type == DEVICE_MIC) ? eCapture : eRender;
+    const char* stream_name = (device_type == DEVICE_MIC) ? "MIC" : "LOOPBACK";
+    
+    // Check for device selection environment variables
+    std::string device_name_filter = get_env_var("MIC_DEVICE_NAME");
+    std::string device_id_filter = get_env_var("MIC_DEVICE_ID");
+    
+    IMMDeviceCollection* pCollection = nullptr;
+    HRESULT hr = pEnumerator->EnumAudioEndpoints(dataFlow, DEVICE_STATE_ACTIVE, &pCollection);
+    
+    if (FAILED(hr)) {
+        std::cerr << "[" << stream_name << "] Failed to enumerate devices: 0x" << std::hex << hr << std::dec << std::endl;
+        return nullptr;
+    }
+    
+    UINT count = 0;
+    pCollection->GetCount(&count);
+    
+    std::cout << "\n[" << stream_name << "] === AUDIO DEVICE LIST ===" << std::endl;
+    std::cout << "[" << stream_name << "] Found " << count << " active " 
+              << (device_type == DEVICE_MIC ? "capture" : "render") << " device(s):" << std::endl;
+    
+    IMMDevice* selected_device = nullptr;
+    
+    for (UINT i = 0; i < count; i++) {
+        IMMDevice* pDevice = nullptr;
+        hr = pCollection->Item(i, &pDevice);
+        
+        if (FAILED(hr)) continue;
+        
+        // Get device ID
+        LPWSTR deviceId = nullptr;
+        hr = pDevice->GetId(&deviceId);
+        std::string device_id = (SUCCEEDED(hr) && deviceId) ? wstring_to_string(deviceId) : "<unknown>";
+        
+        // Get friendly name
+        IPropertyStore* pProps = nullptr;
+        hr = pDevice->OpenPropertyStore(STGM_READ, &pProps);
+        
+        std::string friendly_name = "<unknown>";
+        if (SUCCEEDED(hr)) {
+            PROPVARIANT varName;
+            PropVariantInit(&varName);
+            hr = pProps->GetValue(PKEY_Device_FriendlyName, &varName);
+            if (SUCCEEDED(hr)) {
+                friendly_name = wstring_to_string(varName.pwszVal);
+                PropVariantClear(&varName);
+            }
+            pProps->Release();
+        }
+        
+        std::cout << "[" << stream_name << "]   [" << i << "] " << friendly_name << std::endl;
+        std::cout << "[" << stream_name << "]       ID: " << device_id << std::endl;
+        
+        // Check if this device matches selection criteria
+        bool matches = false;
+        
+        if (!device_id_filter.empty()) {
+            // Exact ID match (case-sensitive)
+            if (device_id == device_id_filter) {
+                matches = true;
+                std::cout << "[" << stream_name << "]       -> MATCHED by MIC_DEVICE_ID" << std::endl;
+            }
+        } else if (!device_name_filter.empty()) {
+            // Substring match (case-insensitive)
+            std::string name_lower = friendly_name;
+            std::string filter_lower = device_name_filter;
+            for (auto& c : name_lower) c = tolower(c);
+            for (auto& c : filter_lower) c = tolower(c);
+            
+            if (name_lower.find(filter_lower) != std::string::npos) {
+                matches = true;
+                std::cout << "[" << stream_name << "]       -> MATCHED by MIC_DEVICE_NAME (contains \"" 
+                          << device_name_filter << "\")" << std::endl;
+            }
+        }
+        
+        if (matches && !selected_device) {
+            selected_device = pDevice;
+            selected_device->AddRef();  // Keep reference
+        }
+        
+        if (deviceId) {
+            CoTaskMemFree(deviceId);
+        }
+        
+        pDevice->Release();
+    }
+    
+    pCollection->Release();
+    
+    std::cout << "[" << stream_name << "] === END DEVICE LIST ===" << std::endl;
+    
+    // If no device matched filters, use default
+    if (!selected_device) {
+        if (!device_name_filter.empty() || !device_id_filter.empty()) {
+            std::cout << "[" << stream_name << "] No device matched filter, falling back to default device" << std::endl;
+        }
+        
+        hr = pEnumerator->GetDefaultAudioEndpoint(dataFlow, eConsole, &selected_device);
+        if (FAILED(hr)) {
+            std::cerr << "[" << stream_name << "] Failed to get default device: 0x" << std::hex << hr << std::dec << std::endl;
+            return nullptr;
+        }
+        std::cout << "[" << stream_name << "] Using DEFAULT device" << std::endl;
+    } else {
+        std::cout << "[" << stream_name << "] Using SELECTED device" << std::endl;
+    }
+    
+    // Log final selection
+    IPropertyStore* pProps = nullptr;
+    hr = selected_device->OpenPropertyStore(STGM_READ, &pProps);
+    if (SUCCEEDED(hr)) {
+        PROPVARIANT varName;
+        PropVariantInit(&varName);
+        hr = pProps->GetValue(PKEY_Device_FriendlyName, &varName);
+        if (SUCCEEDED(hr)) {
+            std::string name = wstring_to_string(varName.pwszVal);
+            std::cout << "[" << stream_name << "] Selected device name: " << name << std::endl;
+            PropVariantClear(&varName);
+        }
+        pProps->Release();
+    }
+    
+    return selected_device;
+}
+
+// Helper to compute RMS and peak from int16 samples
+void compute_audio_stats(const int16_t* samples, int num_samples, float& rms_out, int16_t& peak_out) {
+    if (num_samples == 0) {
+        rms_out = 0.0f;
+        peak_out = 0;
+        return;
+    }
+    
+    int64_t sum_squares = 0;
+    int16_t peak = 0;
+    
+    for (int i = 0; i < num_samples; i++) {
+        int16_t sample = samples[i];
+        sum_squares += (int64_t)sample * sample;
+        int16_t abs_sample = (sample < 0) ? -sample : sample;
+        if (abs_sample > peak) peak = abs_sample;
+    }
+    
+    float mean_square = (float)sum_squares / num_samples;
+    rms_out = sqrtf(mean_square);
+    peak_out = peak;
+}
+
 void send_wasapi_audio(SOCKET client_socket, const char* stream_name, DeviceType device_type) {
     std::cout << "[" << stream_name << "] === Capture thread STARTED (Thread ID: " << std::this_thread::get_id() << ") ===" << std::endl;
     HRESULT hr;
@@ -141,23 +315,18 @@ void send_wasapi_audio(SOCKET client_socket, const char* stream_name, DeviceType
         }
         std::cout << "[" << stream_name << "] Device enumerator created" << std::endl;
         
-        // Get default device
-        EDataFlow dataFlow = (device_type == DEVICE_MIC) ? eCapture : eRender;
-        std::cout << "[" << stream_name << "] Getting default " << (device_type == DEVICE_MIC ? "capture" : "render") << " device..." << std::endl;
-        hr = pEnumerator->GetDefaultAudioEndpoint(dataFlow, eConsole, &pDevice);
+        // Select device (with optional filtering)
+        std::cout << "[" << stream_name << "] Selecting audio device..." << std::endl;
+        pDevice = select_audio_device(pEnumerator, device_type);
         
-        if (FAILED(hr)) {
-            std::cerr << "[" << stream_name << "] FATAL: Failed to get default audio endpoint: 0x" << std::hex << hr << std::dec << std::endl;
-            if (hr == 0x80070490) {
-                std::cerr << "[" << stream_name << "] Error 0x80070490 = E_NOTFOUND: No audio device found (check if mic/speakers are plugged in)" << std::endl;
-            }
-            std::cerr << "[" << stream_name << "] === Capture thread EXITING (no audio device available) ===" << std::endl;
+        if (!pDevice) {
+            std::cerr << "[" << stream_name << "] FATAL: Failed to select audio device" << std::endl;
             pEnumerator->Release();
             CoUninitialize();
             closesocket(client_socket);
             return;
         }
-        std::cout << "[" << stream_name << "] Default device obtained" << std::endl;
+        std::cout << "[" << stream_name << "] Device selected" << std::endl;
         
         // Activate audio client
         std::cout << "[" << stream_name << "] Activating audio client..." << std::endl;
@@ -264,11 +433,15 @@ void send_wasapi_audio(SOCKET client_socket, const char* stream_name, DeviceType
         
         // Time-based log throttling and tracking variables
         auto last_log_time = std::chrono::steady_clock::now();
+        auto last_rms_log_time = std::chrono::steady_clock::now();
         auto last_successful_send = std::chrono::steady_clock::now();
         int total_bytes_sent = 0;
         int bytes_since_last_log = 0;
         int total_frames_dropped = 0;
         int frames_dropped_since_last_log = 0;
+        
+        // RMS/peak tracking for periodic logging
+        std::vector<int16_t> rms_accumulator;
         
         std::cout << "[" << stream_name << "] === Entering capture loop (logging throttled to 5s intervals) ===" << std::endl;
         
@@ -333,6 +506,9 @@ void send_wasapi_audio(SOCKET client_socket, const char* stream_name, DeviceType
             
             // Add to accumulated buffer
             accumulated_buffer.insert(accumulated_buffer.end(), temp_buffer.begin(), temp_buffer.end());
+            
+            // Also accumulate for RMS computation
+            rms_accumulator.insert(rms_accumulator.end(), temp_buffer.begin(), temp_buffer.end());
             
             // Send complete frames
             while (accumulated_buffer.size() >= SAMPLES_PER_FRAME) {
@@ -407,6 +583,22 @@ void send_wasapi_audio(SOCKET client_socket, const char* stream_name, DeviceType
                 last_log_time = current_time;
                 bytes_since_last_log = 0;
                 frames_dropped_since_last_log = 0;
+            }
+            
+            // RMS/peak logging every RMS_LOG_INTERVAL_SEC
+            auto rms_elapsed_sec = std::chrono::duration_cast<std::chrono::seconds>(
+                current_time - last_rms_log_time).count();
+            
+            if (rms_elapsed_sec >= RMS_LOG_INTERVAL_SEC && rms_accumulator.size() > 0) {
+                float rms = 0.0f;
+                int16_t peak = 0;
+                compute_audio_stats(rms_accumulator.data(), rms_accumulator.size(), rms, peak);
+                
+                std::cout << "[" << stream_name << "] Audio level: RMS=" << static_cast<int>(rms) 
+                          << ", peak=" << peak << " (samples=" << rms_accumulator.size() << ")" << std::endl;
+                
+                last_rms_log_time = current_time;
+                rms_accumulator.clear();
             }
         }
             

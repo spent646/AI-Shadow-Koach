@@ -1,0 +1,1279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Shadow Coach - 4 Signals</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            background: #0a0a0a;
+            color: #e0e0e0;
+        }
+        
+        /* Header */
+        .header {
+            padding: 1rem 2rem;
+            background: #1a1a1a;
+            border-bottom: 2px solid #2a2a2a;
+            display: flex;
+            gap: 1rem;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        
+        .header h1 {
+            font-size: 1.2rem;
+            font-weight: 600;
+            color: #fff;
+            margin-right: auto;
+        }
+        
+        .status {
+            font-size: 0.85rem;
+            color: #888;
+            padding: 0.25rem 0.75rem;
+            background: #2a2a2a;
+            border-radius: 4px;
+        }
+        
+        .status.active {
+            color: #4caf50;
+            background: #1a2a1a;
+        }
+        
+        button {
+            padding: 0.5rem 1rem;
+            background: #2a2a2a;
+            color: #fff;
+            border: 1px solid #3a3a3a;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            font-weight: 500;
+            transition: all 0.2s;
+        }
+        
+        button:hover:not(:disabled) {
+            background: #3a3a3a;
+            border-color: #4a4a4a;
+            transform: translateY(-1px);
+        }
+        
+        button:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+        
+        button.primary {
+            background: #2a4a2a;
+            border-color: #4caf50;
+        }
+        
+        button.primary:hover:not(:disabled) {
+            background: #3a5a3a;
+        }
+        
+        button.loading {
+            opacity: 0.6;
+            pointer-events: none;
+        }
+        
+        /* Main Content */
+        .main-content {
+            flex: 1;
+            overflow-y: auto;
+            padding: 2rem;
+        }
+        
+        /* Best Question Card */
+        .best-question-card {
+            background: linear-gradient(135deg, #2a4a2a 0%, #1a3a2a 100%);
+            border: 2px solid #4caf50;
+            border-radius: 12px;
+            padding: 2rem;
+            margin-bottom: 2rem;
+            box-shadow: 0 4px 20px rgba(76, 175, 80, 0.2);
+            animation: fadeIn 0.5s ease-in;
+        }
+        
+        .best-question-card h2 {
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #4caf50;
+            margin-bottom: 1rem;
+            font-weight: 600;
+        }
+        
+        .question-text {
+            font-size: 1.5rem;
+            line-height: 1.6;
+            color: #fff;
+            margin-bottom: 1rem;
+            font-weight: 500;
+        }
+        
+        .confidence-badge {
+            display: inline-block;
+            padding: 0.25rem 0.75rem;
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 20px;
+            font-size: 0.8rem;
+            color: #aaa;
+        }
+        
+        /* Signals Grid */
+        .signals-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 1.5rem;
+            margin-bottom: 2rem;
+        }
+        
+        @media (min-width: 768px) {
+            .signals-grid {
+                grid-template-columns: repeat(2, 1fr);
+            }
+        }
+        
+        /* Signal Cards */
+        .signal-card {
+            background: #1a1a1a;
+            border: 2px solid #2a2a2a;
+            border-radius: 10px;
+            padding: 1.5rem;
+            transition: all 0.3s;
+            animation: fadeIn 0.5s ease-in;
+        }
+        
+        .signal-card:hover {
+            border-color: #3a3a3a;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+        }
+        
+        .signal-card.reasoning {
+            border-left: 4px solid #2196f3;
+        }
+        
+        .signal-card.accountability {
+            border-left: 4px solid #ff9800;
+        }
+        
+        .signal-card.language {
+            border-left: 4px solid #9c27b0;
+        }
+        
+        .signal-card.drift {
+            border-left: 4px solid #f44336;
+        }
+        
+        .signal-card h3 {
+            font-size: 1.1rem;
+            margin-bottom: 1rem;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+        
+        .severity {
+            font-size: 0.7rem;
+            padding: 0.25rem 0.6rem;
+            border-radius: 12px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        
+        .severity.low {
+            background: #1a2a1a;
+            color: #4caf50;
+        }
+        
+        .severity.medium {
+            background: #2a2a1a;
+            color: #ff9800;
+        }
+        
+        .severity.high {
+            background: #2a1a1a;
+            color: #f44336;
+        }
+        
+        .bullets {
+            list-style: none;
+            margin-bottom: 1rem;
+        }
+        
+        .bullets li {
+            padding: 0.5rem 0;
+            padding-left: 1.5rem;
+            position: relative;
+            line-height: 1.5;
+            font-size: 0.9rem;
+            color: #ccc;
+        }
+        
+        .bullets li:before {
+            content: "•";
+            position: absolute;
+            left: 0.5rem;
+            color: #666;
+        }
+        
+        /* Evidence Section */
+        .evidence {
+            margin-bottom: 1rem;
+            border-top: 1px solid #2a2a2a;
+            padding-top: 0.75rem;
+        }
+        
+        .evidence summary {
+            cursor: pointer;
+            font-size: 0.85rem;
+            color: #888;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            user-select: none;
+        }
+        
+        .evidence summary:hover {
+            color: #aaa;
+        }
+        
+        .evidence blockquote {
+            margin-top: 0.75rem;
+            padding: 0.75rem;
+            background: #0a0a0a;
+            border-left: 3px solid #3a3a3a;
+            font-style: italic;
+            color: #999;
+            font-size: 0.85rem;
+            line-height: 1.5;
+        }
+        
+        .suggested-question {
+            font-size: 0.85rem;
+            color: #888;
+            font-style: italic;
+            padding-top: 0.75rem;
+            border-top: 1px solid #2a2a2a;
+        }
+        
+        .suggested-question strong {
+            color: #aaa;
+            font-style: normal;
+        }
+        
+        /* Transcript Panel */
+        .transcript-panel {
+            margin-top: 2rem;
+            border: 2px solid #2a2a2a;
+            border-radius: 10px;
+            background: #1a1a1a;
+        }
+        
+        .transcript-panel summary {
+            padding: 1rem 1.5rem;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 1rem;
+            user-select: none;
+            background: #1a1a1a;
+            border-radius: 8px;
+            transition: background 0.2s;
+        }
+        
+        .transcript-panel summary:hover {
+            background: #2a2a2a;
+        }
+        
+        .transcript-panel[open] summary {
+            border-bottom: 2px solid #2a2a2a;
+            border-radius: 8px 8px 0 0;
+        }
+        
+        .transcript-content {
+            max-height: 400px;
+            overflow-y: auto;
+            padding: 1rem 1.5rem;
+            font-family: 'Courier New', monospace;
+            font-size: 0.85rem;
+            line-height: 1.6;
+        }
+        
+        .transcript-line {
+            margin-bottom: 0.5rem;
+            padding: 0.5rem;
+            border-left: 3px solid transparent;
+            padding-left: 1rem;
+            background: rgba(255, 255, 255, 0.02);
+            border-radius: 4px;
+        }
+        
+        .transcript-line.stream-a {
+            border-left-color: #4caf50;
+        }
+        
+        .transcript-line.stream-b {
+            border-left-color: #2196f3;
+        }
+        
+        .transcript-timestamp {
+            color: #666;
+            font-size: 0.75rem;
+            margin-right: 0.5rem;
+        }
+        
+        .transcript-label {
+            font-weight: 600;
+            margin-right: 0.5rem;
+        }
+        
+        .transcript-label.stream-a {
+            color: #4caf50;
+        }
+        
+        .transcript-label.stream-b {
+            color: #2196f3;
+        }
+        
+        .transcript-text {
+            color: #e0e0e0;
+        }
+        
+        .transcript-text.interim {
+            opacity: 0.5;
+            font-style: italic;
+        }
+        
+        /* Animations */
+        @keyframes fadeIn {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+        
+        .loading-spinner {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid #3a3a3a;
+            border-top-color: #4caf50;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            margin-left: 0.5rem;
+        }
+        
+        /* Empty State */
+        .empty-state {
+            text-align: center;
+            padding: 3rem 1rem;
+            color: #666;
+        }
+        
+        .empty-state h3 {
+            font-size: 1.2rem;
+            margin-bottom: 0.5rem;
+            color: #888;
+        }
+        
+        .empty-state p {
+            font-size: 0.9rem;
+        }
+        
+        /* Coach Panel */
+        .coach-panel {
+            margin-top: 2rem;
+            border: 2px solid #2a2a2a;
+            border-radius: 10px;
+            background: #1a1a1a;
+        }
+        
+        .coach-panel summary {
+            padding: 1rem 1.5rem;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 1rem;
+            user-select: none;
+            background: #1a1a1a;
+            border-radius: 8px;
+            transition: background 0.2s;
+        }
+        
+        .coach-panel summary:hover {
+            background: #2a2a2a;
+        }
+        
+        .coach-panel[open] summary {
+            border-bottom: 2px solid #2a2a2a;
+            border-radius: 8px 8px 0 0;
+        }
+        
+        .coach-content {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1.5rem;
+            padding: 1.5rem;
+        }
+        
+        @media (max-width: 968px) {
+            .coach-content {
+                grid-template-columns: 1fr;
+            }
+        }
+        
+        .coach-content h4 {
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: #888;
+            margin-bottom: 1rem;
+            font-weight: 600;
+        }
+        
+        /* Socratic Questions Feed */
+        .socratic-feed {
+            border-right: 1px solid #2a2a2a;
+            padding-right: 1.5rem;
+        }
+        
+        @media (max-width: 968px) {
+            .socratic-feed {
+                border-right: none;
+                border-bottom: 1px solid #2a2a2a;
+                padding-right: 0;
+                padding-bottom: 1.5rem;
+            }
+        }
+        
+        .socratic-questions {
+            max-height: 400px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        
+        .socratic-q {
+            background: #0a0a0a;
+            border: 1px solid #2a2a2a;
+            border-radius: 8px;
+            padding: 0.75rem;
+            display: flex;
+            gap: 0.75rem;
+            align-items: flex-start;
+            transition: all 0.2s;
+            animation: fadeIn 0.3s ease-in;
+        }
+        
+        .socratic-q:hover {
+            border-color: #3a3a3a;
+            background: #1a1a1a;
+        }
+        
+        .sq-priority {
+            font-size: 0.65rem;
+            padding: 0.25rem 0.5rem;
+            border-radius: 10px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            flex-shrink: 0;
+        }
+        
+        .sq-priority.high {
+            background: #2a1a1a;
+            color: #f44336;
+        }
+        
+        .sq-priority.medium {
+            background: #2a2a1a;
+            color: #ff9800;
+        }
+        
+        .sq-priority.low {
+            background: #1a2a1a;
+            color: #4caf50;
+        }
+        
+        .sq-text {
+            flex: 1;
+            color: #e0e0e0;
+            font-size: 0.9rem;
+            line-height: 1.5;
+        }
+        
+        .sq-actions {
+            display: flex;
+            gap: 0.25rem;
+            flex-shrink: 0;
+        }
+        
+        .sq-pin, .sq-dismiss {
+            padding: 0.25rem 0.5rem;
+            background: transparent;
+            border: 1px solid #3a3a3a;
+            border-radius: 4px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: all 0.2s;
+        }
+        
+        .sq-pin:hover {
+            background: #2a2a2a;
+            border-color: #4caf50;
+        }
+        
+        .sq-dismiss:hover {
+            background: #2a1a1a;
+            border-color: #f44336;
+            color: #f44336;
+        }
+        
+        .sq-pin.pinned {
+            background: #2a4a2a;
+            border-color: #4caf50;
+            color: #4caf50;
+        }
+        
+        /* User Q&A */
+        .user-qa {
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .qa-messages {
+            flex: 1;
+            max-height: 350px;
+            overflow-y: auto;
+            margin-bottom: 1rem;
+            display: flex;
+            flex-direction: column;
+            gap: 0.75rem;
+        }
+        
+        .qa-msg {
+            padding: 0.75rem;
+            border-radius: 8px;
+            max-width: 90%;
+            animation: fadeIn 0.3s ease-in;
+        }
+        
+        .qa-msg-user {
+            background: #2a4a2a;
+            border: 1px solid #4caf50;
+            align-self: flex-end;
+            margin-left: auto;
+        }
+        
+        .qa-msg-coach {
+            background: #1a2a3a;
+            border: 1px solid #2196f3;
+            align-self: flex-start;
+        }
+        
+        .qa-msg-error {
+            background: #2a1a1a;
+            border: 1px solid #f44336;
+            color: #f44336;
+            align-self: center;
+            text-align: center;
+        }
+        
+        .qa-msg-text {
+            color: #e0e0e0;
+            font-size: 0.9rem;
+            line-height: 1.5;
+        }
+        
+        .qa-context {
+            margin-top: 0.5rem;
+            padding-top: 0.5rem;
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            font-size: 0.75rem;
+            color: #888;
+            font-style: italic;
+        }
+        
+        .qa-input-group {
+            display: flex;
+            gap: 0.5rem;
+            margin-top: auto;
+        }
+        
+        .qa-input-group input {
+            flex: 1;
+            padding: 0.75rem;
+            background: #0a0a0a;
+            border: 1px solid #3a3a3a;
+            border-radius: 6px;
+            color: #e0e0e0;
+            font-size: 0.9rem;
+            font-family: inherit;
+            transition: all 0.2s;
+        }
+        
+        .qa-input-group input:focus {
+            outline: none;
+            border-color: #4caf50;
+            background: #1a1a1a;
+        }
+        
+        .qa-input-group button {
+            padding: 0.75rem 1.5rem;
+        }
+        
+        .empty-state-small {
+            color: #666;
+            font-size: 0.85rem;
+            text-align: center;
+            padding: 1rem;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>AI Shadow Coach - 4 Signals</h1>
+        <button id="startBtn">Start Audio</button>
+        <button id="stopBtn" disabled>Stop Audio</button>
+        <button id="refreshBtn" class="primary">Refresh Signals</button>
+        <div class="status" id="status">Stopped</div>
+    </div>
+    
+    <div class="main-content">
+        <div id="signalsView">
+            <!-- Best Question Card -->
+            <div class="best-question-card">
+                <h2>Best Next Question</h2>
+                <p class="question-text" id="bestQuestion">Start speaking to begin the analysis.</p>
+                <span class="confidence-badge" id="confidenceBadge">Confidence: 0%</span>
+            </div>
+            
+            <!-- Signals Grid -->
+            <div class="signals-grid">
+                <!-- Reasoning Signal -->
+                <div class="signal-card reasoning">
+                    <h3>
+                        <span>Reasoning</span>
+                        <span class="severity low" id="reasoningSeverity">LOW</span>
+                    </h3>
+                    <ul class="bullets" id="reasoningBullets">
+                        <li>Waiting for conversation to begin...</li>
+                    </ul>
+                    <details class="evidence">
+                        <summary>Evidence</summary>
+                        <div id="reasoningEvidence">
+                            <blockquote>No evidence yet</blockquote>
+                        </div>
+                    </details>
+                    <p class="suggested-question">
+                        <strong>Suggested:</strong> <span id="reasoningQuestion">What topic would you like to explore?</span>
+                    </p>
+                </div>
+                
+                <!-- Accountability Signal -->
+                <div class="signal-card accountability">
+                    <h3>
+                        <span>Accountability</span>
+                        <span class="severity low" id="accountabilitySeverity">LOW</span>
+                    </h3>
+                    <ul class="bullets" id="accountabilityBullets">
+                        <li>No conversation yet</li>
+                    </ul>
+                    <details class="evidence">
+                        <summary>Evidence</summary>
+                        <div id="accountabilityEvidence">
+                            <blockquote>No evidence yet</blockquote>
+                        </div>
+                    </details>
+                    <p class="suggested-question">
+                        <strong>Suggested:</strong> <span id="accountabilityQuestion">What questions need answering?</span>
+                    </p>
+                </div>
+                
+                <!-- Language Signal -->
+                <div class="signal-card language">
+                    <h3>
+                        <span>Language</span>
+                        <span class="severity low" id="languageSeverity">LOW</span>
+                    </h3>
+                    <ul class="bullets" id="languageBullets">
+                        <li>No conversation yet</li>
+                    </ul>
+                    <details class="evidence">
+                        <summary>Evidence</summary>
+                        <div id="languageEvidence">
+                            <blockquote>No evidence yet</blockquote>
+                        </div>
+                    </details>
+                    <p class="suggested-question">
+                        <strong>Suggested:</strong> <span id="languageQuestion">What terms need definition?</span>
+                    </p>
+                </div>
+                
+                <!-- Drift Signal -->
+                <div class="signal-card drift">
+                    <h3>
+                        <span>Drift</span>
+                        <span class="severity low" id="driftSeverity">LOW</span>
+                    </h3>
+                    <ul class="bullets" id="driftBullets">
+                        <li>No conversation yet</li>
+                    </ul>
+                    <details class="evidence">
+                        <summary>Evidence</summary>
+                        <div id="driftEvidence">
+                            <blockquote>No evidence yet</blockquote>
+                        </div>
+                    </details>
+                    <p class="suggested-question">
+                        <strong>Suggested:</strong> <span id="driftQuestion">What is the main focus?</span>
+                    </p>
+                </div>
+            </div>
+        </div>
+        
+        <!-- Ask the Coach Panel -->
+        <details class="coach-panel" id="coachPanel" open>
+            <summary>Ask the Coach (Live Q&amp;A)</summary>
+            <div class="coach-content">
+                <!-- Socratic Questions Feed -->
+                <div class="socratic-feed">
+                    <h4>Socratic Questions (Live)</h4>
+                    <div class="socratic-questions" id="socraticQuestions">
+                        <div class="empty-state-small">Questions will appear as the conversation develops...</div>
+                    </div>
+                </div>
+                
+                <!-- User Q&A -->
+                <div class="user-qa">
+                    <h4>Your Questions</h4>
+                    <div class="qa-messages" id="qaMessages">
+                        <div class="empty-state-small">Ask questions about the conversation in real time...</div>
+                    </div>
+                    <div class="qa-input-group">
+                        <input type="text" id="qaInput" placeholder="Ask about the conversation..." />
+                        <button id="qaSendBtn">Send</button>
+                    </div>
+                </div>
+            </div>
+        </details>
+        
+        <!-- Collapsible Transcript Panel -->
+        <details class="transcript-panel" id="transcriptPanel">
+            <summary>Transcript (click to expand)</summary>
+            <div class="transcript-content" id="transcriptContent">
+                <div style="color: #666; padding: 1rem; text-align: center;">Waiting for audio to start...</div>
+            </div>
+        </details>
+    </div>
+    
+    <script>
+        const API_BASE = '';
+        
+        let eventSource = null;
+        let audioRunning = false;
+        let signalsPollingInterval = null;
+        let signalsInFlight = false;
+        let statusInFlight = false;
+        
+        // Audio controls
+        document.getElementById('startBtn').addEventListener('click', async () => {
+            try {
+                const response = await fetch(`${API_BASE}/audio/start`, { method: 'POST' });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                const result = await response.json();
+                if (result.status === 'started') {
+                    audioRunning = true;
+                    document.getElementById('startBtn').disabled = true;
+                    document.getElementById('stopBtn').disabled = false;
+                    document.getElementById('status').textContent = 'Running';
+                    document.getElementById('status').classList.add('active');
+                    startTranscriptStream();
+                    startSignalsPolling();
+                } else {
+                    alert('Failed to start: ' + (result.error || 'Unknown error'));
+                }
+            } catch (error) {
+                console.error('Error starting audio:', error);
+                alert('Failed to start audio: ' + error.message);
+            }
+        });
+        
+        document.getElementById('stopBtn').addEventListener('click', async () => {
+            try {
+                await fetch(`${API_BASE}/audio/stop`, { method: 'POST' });
+            } catch (error) {
+                console.error('Error stopping audio:', error);
+            }
+            audioRunning = false;
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            document.getElementById('status').textContent = 'Stopped';
+            document.getElementById('status').classList.remove('active');
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+            }
+            stopSignalsPolling();
+            document.getElementById('transcriptContent').innerHTML = '<div style="color: #666; padding: 1rem; text-align: center;">Audio stopped.</div>';
+        });
+        
+        // Refresh signals button
+        document.getElementById('refreshBtn').addEventListener('click', async () => {
+            const btn = document.getElementById('refreshBtn');
+            btn.classList.add('loading');
+            btn.innerHTML = 'Refreshing<span class="loading-spinner"></span>';
+            
+            try {
+                const response = await fetch(`${API_BASE}/signals/refresh`, { method: 'POST' });
+                if (response.ok) {
+                    const signals = await response.json();
+                    updateSignals(signals);
+                }
+            } catch (error) {
+                console.error('Error refreshing signals:', error);
+            } finally {
+                btn.classList.remove('loading');
+                btn.innerHTML = 'Refresh Signals';
+            }
+        });
+        
+        // Signals polling with jitter and in-flight protection
+        function startSignalsPolling() {
+            // Initial fetch
+            fetchSignals();
+            
+            // Schedule next poll with jitter
+            scheduleNextSignalsPoll();
+        }
+        
+        function scheduleNextSignalsPoll() {
+            // Add jitter: 5000ms ± 200ms to prevent synchronized requests
+            const jitter = Math.random() * 400 - 200;
+            const delay = 5000 + jitter;
+            signalsPollingInterval = setTimeout(() => {
+                fetchSignals();
+                scheduleNextSignalsPoll();
+            }, delay);
+        }
+        
+        function stopSignalsPolling() {
+            if (signalsPollingInterval) {
+                clearTimeout(signalsPollingInterval);
+                signalsPollingInterval = null;
+            }
+        }
+        
+        async function fetchSignals() {
+            // Skip if previous request still in flight
+            if (signalsInFlight) {
+                console.debug('Skipping signals poll - previous request still in flight');
+                return;
+            }
+            
+            signalsInFlight = true;
+            try {
+                const response = await fetch(`${API_BASE}/signals/current`);
+                if (response.ok) {
+                    const signals = await response.json();
+                    updateSignals(signals);
+                }
+            } catch (error) {
+                console.debug('Error fetching signals:', error);
+            } finally {
+                signalsInFlight = false;
+            }
+        }
+        
+        function updateSignals(signals) {
+            // Update socratic feed first
+            currentQuestions = signals.socratic_questions || [];
+            updateSocraticFeed(currentQuestions);
+            
+            // Update best question banner (prioritize pinned Socratic questions)
+            const pinned = getSessionPinned();
+            const pinnedQuestions = currentQuestions.filter(q => pinned.has(q.id));
+            let bestQuestion;
+            
+            if (pinnedQuestions.length > 0) {
+                bestQuestion = pinnedQuestions[0].question;
+            } else if (currentQuestions.length > 0) {
+                const highPri = currentQuestions.filter(q => q.priority === 'high');
+                bestQuestion = (highPri[0] || currentQuestions[0]).question;
+            } else {
+                bestQuestion = signals.best_next_question || 'No question available';
+            }
+            
+            document.getElementById('bestQuestion').textContent = bestQuestion;
+            const confidence = Math.round((signals.confidence || 0) * 100);
+            document.getElementById('confidenceBadge').textContent = `Confidence: ${confidence}%`;
+            
+            // Update each signal
+            updateSignalCard('reasoning', signals.reasoning);
+            updateSignalCard('accountability', signals.accountability);
+            updateSignalCard('language', signals.language);
+            updateSignalCard('drift', signals.drift);
+        }
+        
+        function updateSignalCard(signalName, signalData) {
+            if (!signalData) {
+                console.warn(`Signal data missing for ${signalName}`);
+                return;
+            }
+            
+            // Update severity
+            const severityEl = document.getElementById(`${signalName}Severity`);
+            if (severityEl) {
+                severityEl.textContent = (signalData.severity || 'low').toUpperCase();
+                severityEl.className = `severity ${signalData.severity || 'low'}`;
+            }
+            
+            // Update bullets
+            const bulletsEl = document.getElementById(`${signalName}Bullets`);
+            if (bulletsEl) {
+                bulletsEl.innerHTML = '';
+                const bullets = signalData.bullets || [];
+                bullets.forEach(bullet => {
+                    const li = document.createElement('li');
+                    li.textContent = bullet;
+                    bulletsEl.appendChild(li);
+                });
+            }
+            
+            // Update evidence
+            const evidenceEl = document.getElementById(`${signalName}Evidence`);
+            if (evidenceEl) {
+                evidenceEl.innerHTML = '';
+                const evidence = signalData.evidence || [];
+                if (evidence.length > 0) {
+                    evidence.forEach(ev => {
+                        const blockquote = document.createElement('blockquote');
+                        blockquote.textContent = `"${ev}"`;
+                        evidenceEl.appendChild(blockquote);
+                    });
+                } else {
+                    const blockquote = document.createElement('blockquote');
+                    blockquote.textContent = 'No evidence';
+                    evidenceEl.appendChild(blockquote);
+                }
+            }
+            
+            // Update suggested question
+            const questionEl = document.getElementById(`${signalName}Question`);
+            if (questionEl) {
+                questionEl.textContent = signalData.socratic_question || '';
+            }
+        }
+        
+        // Transcript streaming
+        function startTranscriptStream() {
+            if (eventSource) {
+                eventSource.close();
+            }
+            
+            eventSource = new EventSource(`${API_BASE}/transcript/stream`);
+            const transcriptContent = document.getElementById('transcriptContent');
+            
+            // Clear initial message
+            if (transcriptContent.children.length === 1 && transcriptContent.children[0].textContent.includes('Waiting')) {
+                transcriptContent.innerHTML = '';
+            }
+            
+            eventSource.onmessage = (event) => {
+                let dataStr = event.data;
+                if (dataStr.startsWith('data: ')) {
+                    dataStr = dataStr.substring(6);
+                }
+                
+                // Skip heartbeat messages
+                if (dataStr.trim() === '' || dataStr === 'heartbeat') {
+                    return;
+                }
+                
+                try {
+                    const data = JSON.parse(dataStr);
+                    addTranscriptLine(data);
+                } catch (e) {
+                    console.error('Error parsing transcript event:', e, 'Data:', dataStr);
+                }
+            };
+            
+            eventSource.onerror = () => {
+                if (audioRunning) {
+                    // Reconnect after delay
+                    setTimeout(startTranscriptStream, 2000);
+                }
+            };
+        }
+        
+        function addTranscriptLine(data) {
+            const transcriptContent = document.getElementById('transcriptContent');
+            
+            // Cap at 100 lines to prevent memory leak
+            const MAX_TRANSCRIPT_LINES = 100;
+            while (transcriptContent.children.length >= MAX_TRANSCRIPT_LINES) {
+                transcriptContent.removeChild(transcriptContent.firstChild);
+            }
+            
+            const line = document.createElement('div');
+            line.className = `transcript-line stream-${data.stream.toLowerCase()}`;
+            
+            const timestamp = new Date(data.ts * 1000).toLocaleTimeString();
+            const label = data.stream === 'A' ? 'MIC' : 'LOOP';
+            
+            line.innerHTML = `
+                <span class="transcript-timestamp">${timestamp}</span>
+                <span class="transcript-label stream-${data.stream.toLowerCase()}">[${label}]</span>
+                <span class="transcript-text ${data.is_final ? '' : 'interim'}">${escapeHtml(data.text)}</span>
+            `;
+            
+            transcriptContent.appendChild(line);
+            transcriptContent.scrollTop = transcriptContent.scrollHeight;
+        }
+        
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+        
+        // Status polling with jitter and in-flight protection (1s interval)
+        async function pollStatus() {
+            if (audioRunning && !statusInFlight) {
+                statusInFlight = true;
+                try {
+                    const response = await fetch(`${API_BASE}/audio/status`);
+                    if (response.ok) {
+                        const status = await response.json();
+                        const micBytes = (status.mic?.bytes_received || 0).toLocaleString();
+                        const loopBytes = (status.loopback?.bytes_received || 0).toLocaleString();
+                        document.getElementById('status').textContent = 
+                            `Running | Mic: ${micBytes} bytes | Loopback: ${loopBytes} bytes`;
+                    }
+                } catch (error) {
+                    console.debug('Status poll error:', error);
+                } finally {
+                    statusInFlight = false;
+                }
+            }
+            
+            // Schedule next poll with jitter: 1000ms ± 200ms
+            const jitter = Math.random() * 400 - 200;
+            setTimeout(pollStatus, 1000 + jitter);
+        }
+        
+        // Start status polling
+        pollStatus();
+        
+        // Load initial signals on page load
+        fetchSignals();
+        
+        // ============================================
+        // SOCRATIC QUESTIONS FEED
+        // ============================================
+        
+        let currentQuestions = [];
+        
+        // Session storage helpers
+        function getSessionDismissed() {
+            const data = sessionStorage.getItem('dismissed_sq') || '[]';
+            return new Set(JSON.parse(data));
+        }
+        
+        function dismissQuestion(id) {
+            const dismissed = getSessionDismissed();
+            dismissed.add(id);
+            sessionStorage.setItem('dismissed_sq', JSON.stringify([...dismissed]));
+            updateSocraticFeed(currentQuestions);
+        }
+        
+        function getSessionPinned() {
+            const data = sessionStorage.getItem('pinned_sq') || '[]';
+            return new Set(JSON.parse(data));
+        }
+        
+        function togglePin(id) {
+            const pinned = getSessionPinned();
+            if (pinned.has(id)) {
+                pinned.delete(id);
+            } else {
+                pinned.add(id);
+            }
+            sessionStorage.setItem('pinned_sq', JSON.stringify([...pinned]));
+            updateSocraticFeed(currentQuestions);
+            
+            // Also update best question banner
+            updateBestQuestionBanner();
+        }
+        
+        function updateSocraticFeed(questions) {
+            const container = document.getElementById('socraticQuestions');
+            
+            if (!questions || questions.length === 0) {
+                container.innerHTML = '<div class="empty-state-small">Questions will appear as the conversation develops...</div>';
+                return;
+            }
+            
+            // Filter out dismissed questions
+            const dismissed = getSessionDismissed();
+            const pinned = getSessionPinned();
+            const visible = questions.filter(q => !dismissed.has(q.id));
+            
+            // Sort: pinned first, then by timestamp (newest first)
+            visible.sort((a, b) => {
+                if (pinned.has(a.id) && !pinned.has(b.id)) return -1;
+                if (!pinned.has(a.id) && pinned.has(b.id)) return 1;
+                return (b.ts || 0) - (a.ts || 0);
+            });
+            
+            // Limit to 50 questions to prevent memory leak
+            const MAX_QUESTIONS = 50;
+            const limited = visible.slice(0, MAX_QUESTIONS);
+            
+            // Render
+            container.innerHTML = limited.map(q => renderSocraticQuestion(q)).join('');
+        }
+        
+        function renderSocraticQuestion(q) {
+            const isPinned = getSessionPinned().has(q.id);
+            const pinIcon = isPinned ? '📌' : '📍';
+            const pinClass = isPinned ? 'pinned' : '';
+            
+            return `
+                <div class="socratic-q" data-id="${escapeHtml(q.id)}">
+                    <div class="sq-priority ${escapeHtml(q.priority || 'low')}">${escapeHtml((q.priority || 'low').toUpperCase())}</div>
+                    <div class="sq-text">${escapeHtml(q.question)}</div>
+                    <div class="sq-actions">
+                        <button class="sq-pin ${pinClass}" onclick="togglePin('${escapeHtml(q.id)}')">${pinIcon}</button>
+                        <button class="sq-dismiss" onclick="dismissQuestion('${escapeHtml(q.id)}')">✕</button>
+                    </div>
+                </div>
+            `;
+        }
+        
+        function updateBestQuestionBanner() {
+            // Determine best question: pinned > highest priority new question
+            const pinned = getSessionPinned();
+            const pinnedQuestions = currentQuestions.filter(q => pinned.has(q.id));
+            let bestQuestion;
+            
+            if (pinnedQuestions.length > 0) {
+                bestQuestion = pinnedQuestions[0].question;
+            } else if (currentQuestions.length > 0) {
+                const highPri = currentQuestions.filter(q => q.priority === 'high');
+                bestQuestion = (highPri[0] || currentQuestions[0]).question;
+            } else {
+                // Fallback to signals.best_next_question (set in updateSignals)
+                return;
+            }
+            
+            document.getElementById('bestQuestion').textContent = bestQuestion;
+        }
+        
+        // ============================================
+        // Q&A CHAT INTERFACE
+        // ============================================
+        
+        document.getElementById('qaSendBtn').addEventListener('click', sendQuestion);
+        document.getElementById('qaInput').addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') sendQuestion();
+        });
+        
+        async function sendQuestion() {
+            const input = document.getElementById('qaInput');
+            const question = input.value.trim();
+            if (!question) return;
+            
+            // Add user message to UI
+            addQAMessage('user', question);
+            input.value = '';
+            
+            // Disable input while processing
+            input.disabled = true;
+            document.getElementById('qaSendBtn').disabled = true;
+            
+            // Send to backend
+            try {
+                const response = await fetch(`${API_BASE}/coach/ask`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ message: question })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                
+                const data = await response.json();
+                
+                // Add coach answer to UI
+                addQAMessage('coach', data.answer, data.context_summary);
+            } catch (error) {
+                console.error('Error asking question:', error);
+                addQAMessage('error', 'Failed to get answer. Please try again.');
+            } finally {
+                input.disabled = false;
+                document.getElementById('qaSendBtn').disabled = false;
+                input.focus();
+            }
+        }
+        
+        function addQAMessage(role, text, context = null) {
+            const container = document.getElementById('qaMessages');
+            
+            // Remove empty state if present
+            if (container.querySelector('.empty-state-small')) {
+                container.innerHTML = '';
+            }
+            
+            // Cap at 50 messages to prevent memory leak
+            const MAX_QA_MESSAGES = 50;
+            while (container.children.length >= MAX_QA_MESSAGES) {
+                container.removeChild(container.firstChild);
+            }
+            
+            const msg = document.createElement('div');
+            msg.className = `qa-msg qa-msg-${role}`;
+            
+            const textDiv = document.createElement('div');
+            textDiv.className = 'qa-msg-text';
+            textDiv.textContent = text;
+            msg.appendChild(textDiv);
+            
+            if (context) {
+                const contextDiv = document.createElement('div');
+                contextDiv.className = 'qa-context';
+                contextDiv.textContent = `Context: ${context}`;
+                msg.appendChild(contextDiv);
+            }
+            
+            container.appendChild(msg);
+            container.scrollTop = container.scrollHeight;
+        }
+    </script>
+</body>
+</html>

@@ -1,10 +1,11 @@
 """Signals analyzer with throttling for 4 signals Socratic coaching."""
 
-import time
 import threading
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, List, Optional
+from typing import Optional
+
 from backend.models import TranscriptEvent
 
 
@@ -27,7 +28,7 @@ class SignalsAnalyzer:
         self.transcript_buffer = deque(maxlen=1000)  # Last 1000 transcript events
         self.last_analysis_timestamp: float = 0.0
         self.last_analyzed_index: int = 0
-        self.current_signals: Optional[Dict] = None
+        self.current_signals: Optional[dict] = None
         self.analysis_lock = threading.Lock()
         self.analysis_in_progress = False
         
@@ -151,7 +152,7 @@ class SignalsAnalyzer:
             with self.analysis_lock:
                 self.analysis_in_progress = False
     
-    def force_refresh(self) -> Dict:
+    def force_refresh(self) -> dict:
         """Force immediate analysis, bypassing cooldown.
         
         Returns:
@@ -180,7 +181,7 @@ class SignalsAnalyzer:
             
             # Get lines to analyze
             start_index = max(0, len(self.transcript_buffer) - 20)
-            lines_to_analyze = self.transcript_buffer[start_index:]
+            lines_to_analyze = list(self.transcript_buffer)[start_index:]
             
             if not lines_to_analyze:
                 print("[ANALYSIS] No transcript lines to analyze")
@@ -209,7 +210,7 @@ class SignalsAnalyzer:
             with self.analysis_lock:
                 self.analysis_in_progress = False
     
-    def get_current_signals(self) -> Dict:
+    def get_current_signals(self) -> dict:
         """Get cached signals.
         
         Returns:
@@ -229,10 +230,10 @@ class SignalsAnalyzer:
             pass
         
         # Shutdown executor (wait for in-flight analyses to complete)
-        self.executor.shutdown(wait=True, timeout=10)
+        self.executor.shutdown(wait=True)
         print("[ANALYSIS] Shutdown complete")
     
-    def _get_initial_signals(self) -> Dict:
+    def _get_initial_signals(self) -> dict:
         """Get initial placeholder signals.
         
         Returns:

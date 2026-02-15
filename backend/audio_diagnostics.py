@@ -2,7 +2,7 @@
 
 import struct
 import numpy as np
-from typing import Tuple, Optional
+from typing import Tuple, Optional, Dict
 import time
 import threading
 
@@ -24,6 +24,11 @@ class AudioDiagnostics:
         self.total_frames = {"A": 0, "B": 0}
         self.total_samples = {"A": 0, "B": 0}
         self.silent_frames = {"A": 0, "B": 0}  # Frames with RMS below silence threshold
+        
+        # Prolonged silence detection
+        self.silent_duration: Dict[str, float] = {}  # Track consecutive silence duration
+        self.last_warning_time: Dict[str, float] = {}  # Rate limit warnings
+        self.last_rms_check_time: Dict[str, float] = {}  # Time of last RMS check
     
     @staticmethod
     def compute_rms_int16(audio_data: bytes) -> float:
@@ -135,6 +140,54 @@ class AudioDiagnostics:
               f"silent={is_silent} (total_frames={self.total_frames[stream_label]}, {silence_pct:.1f}% silent)")
         
         return stats
+    
+    def check_prolonged_silence(self, stream_label: str, is_silent: bool, bytes_per_sec: int = 0) -> Optional[str]:
+        """Check for prolonged silence and emit warnings if detected.
+        
+        Args:
+            stream_label: Stream identifier ("A" or "B")
+            is_silent: Whether current audio is silent
+            bytes_per_sec: Current bytes/sec throughput (0 if unknown)
+            
+        Returns:
+            Warning message if silence detected, None otherwise
+        """
+        current_time = time.time()
+        
+        with self.lock:
+            # Initialize tracking if first call for this stream
+            if stream_label not in self.last_rms_check_time:
+                self.last_rms_check_time[stream_label] = current_time
+                self.silent_duration[stream_label] = 0.0
+                self.last_warning_time[stream_label] = 0.0
+                return None
+            
+            # Track silence duration
+            last_check = self.last_rms_check_time[stream_label]
+            elapsed = current_time - last_check
+            self.last_rms_check_time[stream_label] = current_time
+            
+            if is_silent and bytes_per_sec > 20000:
+                # Silent but data is flowing - accumulate duration
+                self.silent_duration[stream_label] += elapsed
+                
+                # Check if we've exceeded threshold
+                if self.silent_duration[stream_label] >= 5.0:
+                    # Rate limit warnings to once per 30 seconds
+                    last_warning = self.last_warning_time[stream_label]
+                    if current_time - last_warning >= 30.0:
+                        self.last_warning_time[stream_label] = current_time
+                        warning_msg = (
+                            f"[AUDIO-WARNING {stream_label}] Silent for {self.silent_duration[stream_label]:.1f}s "
+                            f"while bytes/sec={bytes_per_sec}. Check output device routing or volume."
+                        )
+                        print(warning_msg)
+                        return warning_msg
+            else:
+                # Not silent or no data flowing - reset duration
+                self.silent_duration[stream_label] = 0.0
+        
+        return None
     
     @staticmethod
     def verify_conversion_float32_to_int16(float_samples: np.ndarray) -> bytes:

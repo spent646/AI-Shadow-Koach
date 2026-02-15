@@ -49,6 +49,9 @@ class AudioEngine:
         self.loopback_drops = 0
         # Audio diagnostics for RMS monitoring
         self.audio_diagnostics = AudioDiagnostics(log_interval_seconds=5.0)
+        # Track bytes/sec for silence warnings
+        self.current_mic_bytes_per_sec = 0
+        self.current_loopback_bytes_per_sec = 0
     
     def set_transcriber(self, transcriber):
         """Set the transcriber instance to forward audio data to."""
@@ -523,6 +526,11 @@ class AudioEngine:
                     elapsed = current_time - last_stats_time
                     bytes_per_sec = int(bytes_since_last_log / elapsed)
                     qsize = self.mic_queue.qsize()
+                    
+                    # Store for silence checker
+                    with self._lock:
+                        self.current_mic_bytes_per_sec = bytes_per_sec
+                    
                     print(f"[TCP-MIC] rx_bytes/sec={bytes_per_sec}, drops={self.mic_drops}, qsize={qsize}")
                     last_stats_time = current_time
                     bytes_since_last_log = 0
@@ -656,6 +664,11 @@ class AudioEngine:
                     elapsed = current_time - last_stats_time
                     bytes_per_sec = int(bytes_since_last_log / elapsed)
                     qsize = self.loopback_queue.qsize()
+                    
+                    # Store for silence checker
+                    with self._lock:
+                        self.current_loopback_bytes_per_sec = bytes_per_sec
+                    
                     print(f"[TCP-LOOPBACK] rx_bytes/sec={bytes_per_sec}, drops={self.loopback_drops}, qsize={qsize}")
                     last_stats_time = current_time
                     bytes_since_last_log = 0
@@ -710,7 +723,13 @@ class AudioEngine:
                 data = self.mic_queue.get(timeout=0.5)
                 
                 # Compute and log RMS diagnostics (rate-limited)
-                self.audio_diagnostics.log_audio_stats("A", data)
+                stats = self.audio_diagnostics.log_audio_stats("A", data)
+                
+                # Check for prolonged silence (if stats were computed)
+                if stats:
+                    with self._lock:
+                        bytes_per_sec = self.current_mic_bytes_per_sec
+                    self.audio_diagnostics.check_prolonged_silence("A", stats["is_silent"], bytes_per_sec)
                 
                 # Forward to transcriber
                 with self._lock:
@@ -743,7 +762,13 @@ class AudioEngine:
                 data = self.loopback_queue.get(timeout=0.5)
                 
                 # Compute and log RMS diagnostics (rate-limited)
-                self.audio_diagnostics.log_audio_stats("B", data)
+                stats = self.audio_diagnostics.log_audio_stats("B", data)
+                
+                # Check for prolonged silence (if stats were computed)
+                if stats:
+                    with self._lock:
+                        bytes_per_sec = self.current_loopback_bytes_per_sec
+                    self.audio_diagnostics.check_prolonged_silence("B", stats["is_silent"], bytes_per_sec)
                 
                 # Forward to transcriber
                 with self._lock:

@@ -39,6 +39,9 @@ class Config:
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "8000"))
     
+    # Debug settings
+    FAULTHANDLER_DEBUG: bool = os.getenv("FAULTHANDLER_DEBUG", "0").lower() in ("1", "true", "yes")
+    
     @classmethod
     def validate(cls, strict: bool = False) -> List[str]:
         """Validate configuration and return list of issues.

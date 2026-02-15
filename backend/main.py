@@ -55,10 +55,21 @@ audio_engine = AudioEngine()
 transcriber: Optional[DeepgramTranscriber] = None
 coach = Coach()
 
-# Initialize Gemini provider and signals analyzer
-gemini_provider = GeminiProvider()
+# Initialize LLM provider based on config
+if Config.LLM_PROVIDER == "mock":
+    from backend.llm_provider import MockLLMProvider
+    llm_provider = MockLLMProvider()
+    print(f"[MAIN] Using MOCK LLM provider for testing")
+elif Config.LLM_PROVIDER == "gemini":
+    llm_provider = GeminiProvider()
+    print(f"[MAIN] Using Gemini LLM provider")
+else:
+    # Default to Gemini for backward compatibility
+    llm_provider = GeminiProvider()
+    print(f"[MAIN] Using Gemini LLM provider (default)")
+
 signals_analyzer = SignalsAnalyzer(
-    llm_provider=gemini_provider,
+    llm_provider=llm_provider,
     cooldown_seconds=Config.ANALYSIS_COOLDOWN_SECONDS,
     min_new_lines=Config.ANALYSIS_MIN_NEW_LINES
 )
@@ -266,8 +277,8 @@ async def coach_ask(request: ChatRequest):
     # Convert TranscriptEvent objects to dicts
     events_dicts = [event.to_dict() for event in recent_events]
     
-    # Use gemini_provider to answer
-    answer, context_summary = gemini_provider.answer_question(
+    # Use llm_provider to answer
+    answer, context_summary = llm_provider.answer_question(
         question=request.message,
         transcript_context=events_dicts
     )

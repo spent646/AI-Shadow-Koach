@@ -89,13 +89,17 @@ class DeepgramTranscriber(Transcriber):
         self._lock = threading.Lock()
         self.audio_engine = None  # Reference to AudioEngine for rx_age tracking
         
-        # Enable faulthandler for thread dumps (Requirement 1)
-        # This will dump all thread stacks to stderr on SIGUSR1 (Linux) or every 30s (periodic)
+        # Enable faulthandler for crash dumps (always on)
+        # Periodic thread dumps only enabled if FAULTHANDLER_DEBUG is set
         try:
             faulthandler.enable()
-            # Dump all threads every 30s to help diagnose stalls
-            faulthandler.dump_traceback_later(30, repeat=True, file=sys.stderr)
-            print("[TRANSCRIBER] Faulthandler enabled: thread dumps every 30s")
+            
+            # Only enable periodic dumps when explicitly debugging
+            if Config.FAULTHANDLER_DEBUG:
+                faulthandler.dump_traceback_later(30, repeat=True, file=sys.stderr)
+                print("[TRANSCRIBER] Faulthandler enabled: crash dumps + thread dumps every 30s (DEBUG mode)")
+            else:
+                print("[TRANSCRIBER] Faulthandler enabled: crash dumps only (set FAULTHANDLER_DEBUG=1 for periodic thread dumps)")
         except Exception as e:
             print(f"[TRANSCRIBER] Warning: Could not enable faulthandler: {e}")
         
@@ -209,8 +213,9 @@ class DeepgramTranscriber(Transcriber):
             # Start Deepgram live transcription (this will spawn exactly ONE worker)
             self._start_deepgram_stream(stream_label)
         else:
-            # Use placeholder/test mode
+            # Use placeholder/test mode - start a minimal worker thread
             print(f"[STREAM-{stream_label}] Starting placeholder transcription")
+            self._start_placeholder_stream(stream_label)
     
     def _start_deepgram_stream(self, stream_label: str):
         """Start actual Deepgram live transcription stream.
@@ -762,3 +767,65 @@ class DeepgramTranscriber(Transcriber):
             self.audio_queues.clear()
         
         print("[TRANSCRIBER] Shutdown complete")
+    
+    def _start_placeholder_stream(self, stream_label: str):
+        """Start placeholder transcription mode with minimal worker thread.
+        
+        This creates a worker thread that consumes audio from the queue
+        but doesn't actually transcribe. It updates counters and health
+        the same way tests expect.
+        """
+        with self._lock:
+            stream_state = self.streams.get(stream_label)
+            if not stream_state:
+                print(f"[STREAM-{stream_label}] ERROR: Stream state not found in _start_placeholder_stream")
+                return
+            
+            # GUARD: Check if worker already exists
+            if stream_state.worker_thread is not None:
+                print(f"[STREAM-{stream_label}][W-{stream_state.worker_id}] ERROR: Worker thread already exists!")
+                return
+        
+        # Capture stream_state
+        captured_stream_state = stream_state
+        
+        def placeholder_worker():
+            """Minimal worker that drains audio queue without transcribing."""
+            my_stream_label = captured_stream_state.stream_label
+            my_worker_id = captured_stream_state.worker_id
+            audio_queue = self.audio_queues.get(my_stream_label)
+            
+            print(f"[STREAM-{my_stream_label}][W-{my_worker_id}] Placeholder worker started")
+            
+            try:
+                while captured_stream_state.active:
+                    try:
+                        # Drain queue with timeout
+                        audio_data = audio_queue.get(timeout=0.5)
+                        
+                        # Update counters
+                        with captured_stream_state.lock:
+                            captured_stream_state.audio_packets_sent_count += 1
+                            captured_stream_state.last_packet_sent_ts = time.time()
+                        
+                    except queue.Empty:
+                        continue
+                    except Exception as e:
+                        print(f"[STREAM-{my_stream_label}][W-{my_worker_id}] Error in placeholder worker: {e}")
+                        break
+            finally:
+                print(f"[STREAM-{my_stream_label}][W-{my_worker_id}] Placeholder worker exiting")
+        
+        # Start worker thread
+        worker_thread = threading.Thread(
+            target=placeholder_worker,
+            daemon=True,
+            name=f"Placeholder-{stream_label}-{stream_state.worker_id}"
+        )
+        
+        # Store thread reference
+        with self._lock:
+            if stream_state == self.streams.get(stream_label):  # Double-check still valid
+                stream_state.worker_thread = worker_thread
+                worker_thread.start()
+                print(f"[STREAM-{stream_label}][W-{stream_state.worker_id}] Placeholder worker thread started")

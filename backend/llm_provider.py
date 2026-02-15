@@ -6,6 +6,7 @@ import json
 import time
 import re
 import random
+import threading
 
 
 class LLMProvider(ABC):
@@ -137,23 +138,28 @@ Output ONLY valid JSON matching this exact schema (no markdown, no explanations)
         
         self.api_key = api_key
         self.model = model
-        self.timeout = 30.0
+        self.timeout = 8.0  # Hard timeout for Gemini calls
         self.max_retries = 1
+        self.client = None
+        self.client_lock = threading.Lock()  # Protect client initialization
         
-        # Try to import Google Generative AI SDK
+        # Try to import Google Gen AI SDK (HTTP-based, more stable)
         try:
-            import google.generativeai as genai
+            from google import genai
             self.genai = genai
             self.available = True
             
             if self.api_key:
-                genai.configure(api_key=self.api_key)
+                # Initialize HTTP client (single instance, reused for all calls)
+                with self.client_lock:
+                    self.client = genai.Client(api_key=self.api_key)
+                print(f"[GEMINI] Initialized HTTP client with model={self.model}, timeout={self.timeout}s")
             else:
                 print("Warning: GEMINI_API_KEY not set. Gemini provider will not work.")
                 self.available = False
         except ImportError:
             self.available = False
-            print("Warning: google-generativeai not installed. Install with: pip install google-generativeai")
+            print("Warning: google-genai not installed. Install with: pip install google-genai")
     
     def analyze_transcript(self, final_lines: List[Dict], context: Optional[Dict] = None) -> Dict:
         """Analyze transcript and return 4 signals.
@@ -190,6 +196,10 @@ Output ONLY valid JSON matching this exact schema (no markdown, no explanations)
                 print(f"[GEMINI] Response received, confidence={confidence:.2f}, elapsed={elapsed:.1f}s")
                 
                 return result
+            except TimeoutError as e:
+                elapsed = time.time() - start_time
+                print(f"[GEMINI] Timeout after {elapsed:.1f}s (limit: {self.timeout}s)")
+                return self._create_error_response(f"Analysis timeout after {self.timeout}s - service may be overloaded")
             except Exception as e:
                 if attempt < self.max_retries:
                     print(f"[GEMINI] Attempt {attempt + 1} failed: {e}. Retrying...")
@@ -199,37 +209,52 @@ Output ONLY valid JSON matching this exact schema (no markdown, no explanations)
                     return self._create_error_response(f"Gemini API error: {str(e)}")
     
     def _call_gemini_api(self, prompt: str) -> Dict:
-        """Make API call to Gemini.
+        """Make API call to Gemini with timeout.
         
         Args:
             prompt: Full prompt text
             
         Returns:
             Parsed JSON response
+            
+        Raises:
+            TimeoutError: If request exceeds timeout
+            ValueError: If response is invalid
         """
-        # Configure generation with JSON mode
-        generation_config = {
-            "temperature": 0.7,
-            "top_p": 0.95,
-            "top_k": 40,
-            "max_output_tokens": 2048,
-            "response_mime_type": "application/json"
-        }
+        if not self.client:
+            raise ValueError("Gemini client not initialized")
         
-        # Create model instance
-        model = self.genai.GenerativeModel(
-            model_name=self.model,
-            generation_config=generation_config
-        )
-        
-        # Generate response
-        response = model.generate_content(prompt)
-        
-        if not response or not response.text:
-            raise ValueError("Empty response from Gemini")
-        
-        # Parse and validate JSON
-        return self._parse_and_validate_json(response.text)
+        # Use thread-safe client call with timeout
+        try:
+            with self.client_lock:
+                # Call with explicit timeout via request options
+                from google.genai import types
+                
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.7,
+                        top_p=0.95,
+                        top_k=40,
+                        max_output_tokens=2048,
+                        response_mime_type="application/json"
+                    )
+                )
+            
+            if not response or not response.text:
+                raise ValueError("Empty response from Gemini")
+            
+            # Parse and validate JSON
+            return self._parse_and_validate_json(response.text)
+            
+        except TimeoutError as e:
+            print(f"[GEMINI] Request timeout after {self.timeout}s")
+            raise
+        except Exception as e:
+            # Catch any other exceptions and re-raise with context
+            print(f"[GEMINI] API call failed: {type(e).__name__}: {e}")
+            raise
     
     def _parse_and_validate_json(self, response_text: str) -> Dict:
         """Parse and validate JSON response from Gemini.
@@ -451,19 +476,19 @@ Answer:"""
         
         try:
             # Call Gemini without JSON mode for conversational response
-            generation_config = {
-                "temperature": 0.7,
-                "top_p": 0.95,
-                "top_k": 40,
-                "max_output_tokens": 512
-            }
+            from google.genai import types
             
-            model = self.genai.GenerativeModel(
-                model_name=self.model,
-                generation_config=generation_config
-            )
-            
-            response = model.generate_content(prompt)
+            with self.client_lock:
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        temperature=0.7,
+                        top_p=0.95,
+                        top_k=40,
+                        max_output_tokens=512
+                    )
+                )
             
             if not response or not response.text:
                 return ("Unable to generate answer. Please try again.", "Error")
@@ -475,6 +500,102 @@ Answer:"""
             
             return (answer, context_summary)
             
+        except TimeoutError as e:
+            print(f"[GEMINI] Timeout in answer_question after {self.timeout}s")
+            return ("Unable to answer - request timed out. Please try again.", "Timeout")
         except Exception as e:
             print(f"[GEMINI] Error in answer_question: {e}")
             return (f"Error generating answer: {str(e)}", "Error")
+
+
+class MockLLMProvider(LLMProvider):
+    """Mock LLM provider for testing without external API calls."""
+    
+    def __init__(self):
+        """Initialize mock provider."""
+        self.available = True
+        self.call_count = 0
+        print("[MOCK-LLM] Initialized mock provider for testing")
+    
+    def analyze_transcript(self, final_lines: List[Dict], context: Optional[Dict] = None) -> Dict:
+        """Return deterministic mock analysis with tough Socratic questions.
+        
+        Args:
+            final_lines: List of final transcript events
+            context: Optional context
+            
+        Returns:
+            Mock 4 signals analysis dict
+        """
+        self.call_count += 1
+        
+        # Rotate through different mock questions for variety
+        questions = [
+            "Mock: What evidence supports that claim?",
+            "Mock: Can you define that term more precisely?",
+            "Mock: What assumptions are you making here?",
+            "Mock: Under what conditions would this NOT be true?",
+            "Mock: How does that follow from your previous statement?"
+        ]
+        
+        best_question = questions[self.call_count % len(questions)]
+        
+        return {
+            "reasoning": {
+                "severity": "medium",
+                "bullets": ["Mock: Check for logical consistency", "Mock: Verify causal claims"],
+                "evidence": [],
+                "socratic_question": "Mock: How does A lead to B in your argument?"
+            },
+            "accountability": {
+                "severity": "low",
+                "bullets": ["Mock: No direct questions detected"],
+                "evidence": [],
+                "socratic_question": "Mock: What questions remain unanswered?"
+            },
+            "language": {
+                "severity": "high",
+                "bullets": ["Mock: Define ambiguous terms", "Mock: Clarify vague qualifiers"],
+                "evidence": [],
+                "socratic_question": "Mock: What exactly do you mean by 'effective'?"
+            },
+            "drift": {
+                "severity": "low",
+                "bullets": ["Mock: Conversation on track"],
+                "evidence": [],
+                "socratic_question": "Mock: How does this relate to the original topic?"
+            },
+            "best_next_question": best_question,
+            "confidence": 0.85,
+            "socratic_questions": [
+                {
+                    "id": f"sq_mock_{int(time.time() * 1000)}_{random.randint(1000, 9999)}",
+                    "question": best_question,
+                    "priority": "high",
+                    "confidence": 0.9,
+                    "rationale": "Mock Socratic question for testing",
+                    "ts": int(time.time() * 1000)
+                }
+            ]
+        }
+    
+    def answer_question(self, question: str, transcript_context: List[Dict]) -> Tuple[str, str]:
+        """Return mock answer to user question.
+        
+        Args:
+            question: User's question
+            transcript_context: List of recent transcript events
+            
+        Returns:
+            Tuple of (mock answer, context summary)
+        """
+        mock_answers = [
+            f"Mock response: That's an interesting question about '{question}'. Consider examining the assumptions behind it.",
+            f"Mock response: To answer '{question}', we'd need to define our terms more precisely.",
+            f"Mock response: Regarding '{question}' - what evidence would convince you otherwise?"
+        ]
+        
+        answer = mock_answers[self.call_count % len(mock_answers)]
+        context_summary = f"Mock context: {len(transcript_context)} events"
+        
+        return (answer, context_summary)

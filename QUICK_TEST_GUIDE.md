@@ -1,353 +1,117 @@
-# Quick Test Guide - Production Bug Fix
+# Quick Test & Deployment Guide
 
-**Goal**: Verify the production bug fix works correctly in < 5 minutes.
+## Installation
 
----
-
-## Prerequisites
-
-- Python 3.10+
-- All dependencies installed (`pip install -r requirements.txt`)
-- Audio engine built (`engine/build/Release/audio_engine.exe`)
-- `.env` file with valid API keys
-
----
-
-## Step 1: Run Validation Test (30 seconds)
-
-```bash
-python test_bug_fix.py
+```powershell
+# Install new dependency
+pip install google-genai>=1.0.0
 ```
 
-**Expected Output**:
+## Testing Checklist
+
+### 1. Unit Tests (2 minutes)
+```powershell
+python -m pytest tests/test_llm_timeout.py tests/test_loopback_warnings.py -v
 ```
-============================================================
-PRODUCTION BUG FIX - VALIDATION TEST SUITE
-============================================================
+**Expected**: 28 passed, 0 failed
 
-✓ TEST 1 PASSED: All imports successful
-✓ TEST 2 PASSED: Queue exception handling correct
-✓ TEST 3 PASSED: Audio diagnostics working
-✓ TEST 4 PASSED: SSE keepalive implemented correctly
-✓ TEST 5 PASSED: RMS diagnostics integrated
-✓ TEST 6 PASSED: Deepgram config logging implemented
-
-============================================================
-TEST SUMMARY
-============================================================
-  Total tests: 6
-  Passed: 6
-  Failed: 0
-
-✓✓✓ ALL TESTS PASSED ✓✓✓
-============================================================
-```
-
-**If failed**: Check error messages and fix issues before proceeding.
-
----
-
-## Step 2: Start Backend (10 seconds)
-
-```bash
+### 2. Mock Provider Test (1 minute)
+```powershell
+# Terminal 1: Start with mock
+$env:LLM_PROVIDER="mock"
 python -m backend.main
+
+# Terminal 2: Trigger analysis
+curl http://localhost:8000/signals/refresh
 ```
+**Expected**: Mock Socratic questions appear in UI
 
-**Expected Output** (should see these logs):
+### 3. Real Gemini Test (5 minutes)
+```powershell
+# Set real provider
+$env:LLM_PROVIDER="gemini"
+python -m backend.main
+
+# Play YouTube audio
+# Start speaking to mic
 ```
-============================================================
-AI SHADOW COACH - STARTUP
-============================================================
+**Watch for**:
+- ✅ No crashes during analysis
+- ✅ Timeout logs if Gemini > 8s: `[GEMINI] Timeout after 8.0s`
+- ✅ Loopback warnings if silent: `[AUDIO-WARNING B] Silent for 5.2s while bytes/sec=35000`
 
-============================================================
-CONFIGURATION
-============================================================
-LLM Provider:            gemini
-Gemini API Key:          ****
-Deepgram API Key:        ****
-Engine Executable:       engine/build/Release/audio_engine.exe
-...
-============================================================
-
-INFO:     Started server process
-INFO:     Uvicorn running on http://0.0.0.0:8000
+### 4. Soak Test (5 minutes)
+```powershell
+$env:LLM_PROVIDER="mock"
+python tests/test_soak.py --duration=300
 ```
+**Expected**: No crashes, connections stable
 
-**Leave this running in terminal.**
+## Configuration
 
----
-
-## Step 3: Test SSE Stream (30 seconds)
-
-Open new terminal:
-
+### Mock Mode (Testing)
 ```bash
-curl -N http://localhost:8000/transcript/stream
+LLM_PROVIDER=mock
 ```
 
-**Expected Output** (every 10 seconds):
-```
-: keepalive
-
-: keepalive
-
-: keepalive
-```
-
-**Press Ctrl+C to stop.**
-
-**Original terminal should show**:
-```
-[SSE] Client disconnected (cancelled)
-[SSE] Event generator exiting
-```
-
-**✓ No exceptions, clean disconnect!**
-
----
-
-## Step 4: Test Audio Capture (2 minutes)
-
-### 4a. Open UI
-Navigate to: http://localhost:8000
-
-### 4b. Start Audio
-Click "Start Audio" button.
-
-**Backend logs should show**:
-```
-[AUDIO_ENGINE] Engine process started
-[STREAM-A][W-********] Deepgram config:
-  model=nova-2
-  encoding=linear16
-  sample_rate=48000
-  channels=1
-[STREAM-B][W-********] Deepgram config:
-  model=nova-2
-  encoding=linear16
-  sample_rate=48000
-  channels=1
-[TCP-MIC] Reader thread started
-[TCP-LOOPBACK] Reader thread started
-```
-
-### 4c. Test Microphone (Stream A)
-Speak into microphone:
-```
-"Hello, this is a test."
-```
-
-**Expected Logs** (within 5 seconds):
-```
-[AUDIO-DIAG A] RMS=2341.2 peak=[-8234,7821] samples=960 silent=False
-[TRANSCRIPT][INTERIM] Stream A: Hello
-[TRANSCRIPT][FINAL] Stream A: Hello, this is a test.
-```
-
-**UI should show transcript in panel A.**
-
-### 4d. Test Loopback (Stream B)
-Play YouTube video with speech (e.g., https://www.youtube.com/watch?v=dQw4w9WgXcQ)
-
-**Expected Logs** (within 10 seconds):
-```
-[AUDIO-DIAG B] RMS=1823.5 peak=[-5821,6234] samples=960 silent=False
-[TRANSCRIPT][INTERIM] Stream B: Never gonna
-[TRANSCRIPT][FINAL] Stream B: Never gonna give you up
-```
-
-**UI should show transcript in panel B.**
-
----
-
-## Step 5: Verify Health Endpoint (10 seconds)
-
+### Production Mode
 ```bash
-curl http://localhost:8000/health | jq
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your_api_key_here
+GEMINI_MODEL=gemini-2.0-flash-exp
 ```
 
-**Expected Output**:
-```json
-{
-  "status": "healthy",
-  "audio_engine": {
-    "engine": {
-      "running": true
-    },
-    "mic": {
-      "tcp_connected": true,
-      "bytes_received": 1234567
-    },
-    "loopback": {
-      "tcp_connected": true,
-      "bytes_received": 987654
-    }
-  },
-  "transcriber": {
-    "streams": {
-      "A": {
-        "active": true,
-        "transcript_age_sec": 2.15,
-        "audio_sent": 247,
-        "transcripts_received": 12
-      },
-      "B": {
-        "active": true,
-        "transcript_age_sec": 3.42,
-        "audio_sent": 247,
-        "transcripts_received": 8
-      }
-    }
-  }
-}
-```
-
-**Key Metrics** (healthy):
-- `status`: "healthy"
-- `tcp_connected`: true (both streams)
-- `bytes_received`: increasing
-- `transcript_age_sec`: < 10 seconds (if audio active)
-- `transcripts_received`: > 0 (if audio active)
-
----
-
-## Step 6: Run Soak Test (5 minutes - OPTIONAL)
-
+### Debug Mode (Optional)
 ```bash
-python backend/soak_live.py --minutes 5
+FAULTHANDLER_DEBUG=1  # Enable periodic thread dumps
 ```
-
-**Expected Output** (every 5 seconds):
-```
-[SOAK-TEST] Check #1 (elapsed: 0.1m, remaining: 4.9m)
-[SOAK-TEST] ✓ Health check PASSED
-
-[SOAK-TEST] Check #60 (elapsed: 5.0m, remaining: 0.0m)
-[SOAK-TEST] ✓ Health check PASSED
-
-============================================================
-[SOAK-TEST] ✓✓✓ SOAK TEST PASSED ✓✓✓
-============================================================
-```
-
-**Exit code**: 0 (success)
-
----
 
 ## Troubleshooting
 
-### Issue: Test script fails with encoding error
-**Solution**:
-```bash
-# Windows PowerShell
-$env:PYTHONIOENCODING = "utf-8"
-python test_bug_fix.py
+### "google-genai not installed"
+```powershell
+pip install google-genai>=1.0.0
 ```
 
-### Issue: "Engine executable not found"
-**Solution**:
-```bash
-# Build engine first
-cd engine
-mkdir build
-cd build
-cmake .. -G "Visual Studio 17 2022"
-cmake --build . --config Release
-cd ../..
+### Timeout still happening
+- Check: `[GEMINI] Timeout after 8.0s` in logs
+- This is **expected behavior** when Gemini is slow
+- App returns safe error response, doesn't crash
+
+### Loopback warnings appearing
+- Check: `[AUDIO-WARNING B] Silent for X.Xs while bytes/sec=XXXXX`
+- Verify: YouTube/audio actually playing
+- Check: Windows default output device is correct
+- Check: Volume not muted
+
+### Analysis not running
+- Check logs for `[GEMINI] Request sent, model=...`
+- If using real Gemini, verify `GEMINI_API_KEY` set
+- Try mock mode first: `$env:LLM_PROVIDER="mock"`
+
+## Rollback Plan
+
+If issues occur, revert to old SDK:
+
+```powershell
+pip uninstall google-genai
+pip install google-generativeai==0.3.0
 ```
 
-### Issue: No transcripts appear
-**Check logs for**:
-```
-[AUDIO-DIAG A] RMS=0.8 ... silent=True
-```
-**Solution**: Audio is silent, speak louder or check microphone selection.
+Then restore these files from git:
+- `requirements.txt`
+- `backend/llm_provider.py`
+- `backend/main.py`
 
-**Check logs for**:
-```
-[HEALTH A] transcript_age=45.2s
-```
-**Solution**: Deepgram not responding, check API key or network.
+## Success Indicators
 
-### Issue: SSE stream still crashes
-**Check logs for**:
-```
-[ERROR] transcript stream error: ... Queue has no attribute Empty
-```
-**Solution**: Changes not applied, verify files are saved and backend restarted.
+✅ Tests pass (28/28)  
+✅ Mock provider works  
+✅ No crashes with real Gemini  
+✅ Timeout handled gracefully  
+✅ Loopback warnings appear when silent  
+✅ Soak test runs 5 minutes without crash  
 
-### Issue: Loopback RMS is 0 when YouTube plays
-**Solution**: Wrong capture device selected, check Windows sound settings (loopback should capture default render device).
+## Support
 
----
-
-## Success Checklist
-
-After completing all steps, you should have:
-
-- [x] All 6 validation tests passing
-- [x] Backend starts without errors
-- [x] SSE keepalive messages every 10 seconds
-- [x] Deepgram config logged at startup
-- [x] RMS diagnostics logged every 5 seconds
-- [x] Mic transcripts appear when speaking
-- [x] Loopback transcripts appear with YouTube
-- [x] Health endpoint shows "healthy"
-- [x] No `Queue.Empty` exceptions in logs
-- [x] Clean SSE disconnect (no crashes)
-- [x] (Optional) 5-minute soak test passed
-
----
-
-## Quick Reference
-
-### Key Log Patterns (Healthy)
-```
-✓ [AUDIO-DIAG A] RMS=2341.2 ... silent=False
-✓ [AUDIO-DIAG B] RMS=1823.5 ... silent=False
-✓ [TRANSCRIPT][FINAL] Stream A: ...
-✓ [TRANSCRIPT][FINAL] Stream B: ...
-✓ [HEALTH A] transcript_age=2.15s
-✓ [SSE] Event generator exiting (clean)
-```
-
-### Red Flags (Issues)
-```
-❌ [ERROR] transcript stream error: Queue has no attribute Empty
-❌ [AUDIO-DIAG B] RMS=0.8 ... silent=True (YouTube playing)
-❌ [HEALTH B] transcript_age=45.2s (RMS > 1000)
-❌ AttributeError / UnicodeError / WinError 10054
-```
-
----
-
-## Time Breakdown
-
-- Step 1 (Validation): 30 seconds
-- Step 2 (Start Backend): 10 seconds
-- Step 3 (SSE Test): 30 seconds
-- Step 4 (Audio Test): 2 minutes
-- Step 5 (Health Check): 10 seconds
-- Step 6 (Soak Test): 5 minutes (optional)
-
-**Total**: ~4 minutes (required), ~9 minutes (with soak test)
-
----
-
-## Next Steps
-
-After successful testing:
-1. Deploy to production
-2. Monitor logs for 30 minutes
-3. Run extended soak test (30+ minutes)
-4. Update documentation if needed
-
----
-
-**Questions?** Check `PRODUCTION_BUG_FIX.md` for detailed documentation.
-
-**Issues?** Check `BEFORE_AFTER.md` for debugging examples.
-
----
-
-*Last Updated: 2026-02-14*
+See `IMPLEMENTATION_SUMMARY.md` for full technical details.

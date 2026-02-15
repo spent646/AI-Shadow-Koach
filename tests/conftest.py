@@ -5,6 +5,12 @@ from typing import AsyncGenerator
 from fastapi.testclient import TestClient
 
 
+# Configure anyio to only use asyncio backend
+@pytest.fixture(scope="session")
+def anyio_backend():
+    return "asyncio"
+
+
 @pytest.fixture
 def test_client():
     """Create a test client for the FastAPI app."""

@@ -1,6 +1,7 @@
 """Transcriber abstraction for audio-to-text conversion."""
 
 import faulthandler
+import os
 import queue
 import sys
 import threading
@@ -46,6 +47,11 @@ class StreamState:
 
         # NEW: Watchdog state (Requirement 4)
         self.high_qsize_start_ts = 0.0  # When queue size first went above threshold
+        
+        # Speech activity tracking (VAD-gated stall detection)
+        self.last_speech_ts = 0.0  # Last time speech was detected (RMS > threshold)
+        self.silent_frame_count = 0  # Count of consecutive silent frames
+        self.speech_rms_threshold = float(os.getenv("SPEECH_RMS_THRESHOLD", "70"))  # Configurable threshold
 
 
 class Transcriber(ABC):
@@ -459,19 +465,39 @@ class DeepgramTranscriber(Transcriber):
                                         except Exception:
                                             pass
 
-                                    # Print health log OUTSIDE all locks (Requirement 1: enhanced counters)
+                                    # Calculate speech age (time since last speech detected)
+                                    speech_age = current_time - captured_stream_state.last_speech_ts if captured_stream_state.last_speech_ts > 0 else 999.0
+                                    
+                                    # Calculate silence ratio
+                                    total_frames = captured_stream_state.silent_frame_count + max(1, enq_count - captured_stream_state.silent_frame_count)
+                                    silence_ratio = captured_stream_state.silent_frame_count / total_frames if total_frames > 0 else 0.0
+
+                                    # Print health log OUTSIDE all locks (Requirement 1: enhanced counters + speech tracking)
                                     print(
-                                        f"[HEALTH {my_stream_label}] rx_age={rx_age:.2f}s enq_age={enq_age:.2f}s sent_age={sent_age:.2f}s transcript_age={transcript_age:.2f}s q={qsize} drop={dropped} reconn={reconn} enq={enq_count} sent={sent_count} transcripts={transcript_count}"
+                                        f"[HEALTH {my_stream_label}] rx_age={rx_age:.2f}s enq_age={enq_age:.2f}s sent_age={sent_age:.2f}s transcript_age={transcript_age:.2f}s speech_age={speech_age:.2f}s silence={silence_ratio:.1%} q={qsize} drop={dropped} reconn={reconn} enq={enq_count} sent={sent_count} transcripts={transcript_count}"
                                     )
 
-                                    # WATCHDOG: Check for stalled transcription (Requirement 4)
-                                    # If audio is being sent but no transcript for 15s -> force reconnect
-                                    if sent_age < 5.0 and transcript_age > 15.0 and transcript_count > 0:
+                                    # WATCHDOG: VAD-aware stall detection (Requirement 4)
+                                    # Only trigger reconnect if:
+                                    # 1) Audio is being sent recently (sent_age < 5s)
+                                    # 2) Speech was detected recently (speech_age < 20s)
+                                    # 3) No transcript for 15s after speech
+                                    # 4) At least one transcript has been received (not initial silence)
+                                    stall_after_speech_seconds = float(os.getenv("STALL_AFTER_SPEECH_SECONDS", "15"))
+                                    speech_detection_window = float(os.getenv("SPEECH_DETECTION_WINDOW", "20"))
+                                    
+                                    if sent_age < 5.0 and speech_age < speech_detection_window and transcript_age > stall_after_speech_seconds and transcript_count > 0:
                                         print(
-                                            f"[WATCHDOG {my_stream_label}] STALL DETECTED: Audio sent recently ({sent_age:.1f}s ago) but no transcript for {transcript_age:.1f}s. Forcing reconnect..."
+                                            f"[WATCHDOG {my_stream_label}] STALL DETECTED: Audio sent recently ({sent_age:.1f}s ago), speech detected {speech_age:.1f}s ago, but no transcript for {transcript_age:.1f}s. Forcing reconnect..."
                                         )
                                         captured_stream_state.closed_event.set()
                                         captured_stream_state.connection_closed = True
+                                    elif sent_age < 5.0 and speech_age >= speech_detection_window and transcript_age > stall_after_speech_seconds:
+                                        # Stream is silent - don't reconnect
+                                        if transcript_age > 30.0:  # Only log if silence is prolonged
+                                            print(
+                                                f"[WATCHDOG {my_stream_label}] No transcript but stream is silent (speech_age={speech_age:.1f}s, silence={silence_ratio:.1%}); skipping reconnect."
+                                            )
 
                                     # WATCHDOG: Check for high queue size (Requirement 3)
                                     # If qsize >100 for more than 5s, trigger reconnect
@@ -717,11 +743,22 @@ class DeepgramTranscriber(Transcriber):
         if not stream_state:
             return
 
+        # Compute RMS for speech activity detection (lightweight, no lock needed)
+        rms = self._compute_rms_lightweight(audio_data)
+        is_speech = rms > stream_state.speech_rms_threshold
+
         # Check active state under per-stream lock
         with stream_state.lock:
             if not stream_state.active:
                 return
             worker_id = stream_state.worker_id
+            
+            # Update speech activity tracking
+            if is_speech:
+                stream_state.last_speech_ts = time.time()
+                stream_state.silent_frame_count = 0
+            else:
+                stream_state.silent_frame_count += 1
 
         if self.deepgram_available and self.api_key:
             # Queue audio OUTSIDE any lock
@@ -761,6 +798,31 @@ class DeepgramTranscriber(Transcriber):
         else:
             # Placeholder mode
             pass
+
+    @staticmethod
+    def _compute_rms_lightweight(audio_data: bytes) -> float:
+        """Compute RMS level quickly for speech detection.
+        
+        Args:
+            audio_data: Raw PCM audio bytes (int16 little-endian)
+            
+        Returns:
+            RMS level as a float
+        """
+        if not audio_data or len(audio_data) < 2:
+            return 0.0
+        
+        # Unpack int16 samples
+        import struct
+        num_samples = len(audio_data) // 2
+        samples = struct.unpack(f"<{num_samples}h", audio_data)
+        
+        # Compute RMS (fast version)
+        sum_squares = sum(s * s for s in samples)
+        mean_square = sum_squares / num_samples
+        rms = (mean_square ** 0.5)  # sqrt without numpy
+        
+        return rms
 
     def stop_stream(self, stream_label: str):
         """Stop Deepgram stream.

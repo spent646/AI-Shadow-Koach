@@ -49,6 +49,11 @@ If your executable is named differently or in a different location, update this.
 ### 4. Start Backend
 ```bash
 python -m backend.main
+cd frontend
+npm run dev
+Now Vite should launch correctly and print something like:
+
+Local: http://localhost:3000/
 ```
 
 **Expected output**:

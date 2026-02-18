@@ -577,6 +577,11 @@ class AudioEngine:
 
             except (ConnectionResetError, ConnectionAbortedError, OSError, BrokenPipeError) as e:
                 # Connection error: log, close socket, mark for reconnect
+                # Skip reconnect if shutting down
+                if self._stop_event.is_set():
+                    print(f"[TCP-MIC] Connection error during shutdown, exiting cleanly")
+                    break
+                
                 print(f"[TCP-MIC] Connection error ({type(e).__name__}): {e}. Will attempt reconnect.")
                 with self._lock:
                     self.mic_socket = None
@@ -585,6 +590,11 @@ class AudioEngine:
                     sock.close()
                 except OSError as e:
                     print(f"[TCP-MIC] Error closing socket on connection error: {e}")
+                
+                # Check stop event again before backoff/reconnect
+                if self._stop_event.is_set():
+                    break
+                    
                 consecutive_failures += 1
                 time.sleep(min(consecutive_failures * 0.5, 5.0))  # Backoff
                 continue
@@ -721,6 +731,11 @@ class AudioEngine:
 
             except (ConnectionResetError, ConnectionAbortedError, OSError, BrokenPipeError) as e:
                 # Connection error: log, close socket, mark for reconnect
+                # Skip reconnect if shutting down
+                if self._stop_event.is_set():
+                    print(f"[TCP-LOOPBACK] Connection error during shutdown, exiting cleanly")
+                    break
+                
                 print(f"[TCP-LOOPBACK] Connection error ({type(e).__name__}): {e}. Will attempt reconnect.")
                 with self._lock:
                     self.loopback_socket = None
@@ -729,6 +744,11 @@ class AudioEngine:
                     sock.close()
                 except OSError as e:
                     print(f"[TCP-LOOPBACK] Error closing socket on connection error: {e}")
+                
+                # Check stop event again before backoff/reconnect
+                if self._stop_event.is_set():
+                    break
+                    
                 consecutive_failures += 1
                 time.sleep(min(consecutive_failures * 0.5, 5.0))  # Backoff
                 continue

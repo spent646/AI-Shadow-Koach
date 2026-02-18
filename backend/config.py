@@ -27,6 +27,11 @@ class Config:
     # Analysis throttling settings
     ANALYSIS_COOLDOWN_SECONDS: float = float(os.getenv("ANALYSIS_COOLDOWN_SECONDS", "5.0"))
     ANALYSIS_MIN_NEW_LINES: int = int(os.getenv("ANALYSIS_MIN_NEW_LINES", "1"))
+    
+    # Speech detection settings (VAD-gated stall detection)
+    SPEECH_RMS_THRESHOLD: float = float(os.getenv("SPEECH_RMS_THRESHOLD", "70"))
+    STALL_AFTER_SPEECH_SECONDS: float = float(os.getenv("STALL_AFTER_SPEECH_SECONDS", "15"))
+    SPEECH_DETECTION_WINDOW: float = float(os.getenv("SPEECH_DETECTION_WINDOW", "20"))
 
     # Ollama settings (no API key needed, it's local)
     OLLAMA_URL: str = os.getenv("OLLAMA_URL", "http://localhost:11434")

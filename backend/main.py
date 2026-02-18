@@ -17,9 +17,10 @@ from pydantic import BaseModel
 from backend.audio_engine import AudioEngine
 from backend.coach import Coach
 from backend.config import Config
-from backend.llm_provider import GeminiProvider
+from backend.llm_provider import get_provider
 from backend.models import TranscriptEvent
-from backend.signals_analyzer import SignalsAnalyzer
+from backend.results_store import ResultsStore
+from backend.transcript_utils import get_transcript_window, compress_transcript_window
 from backend.transcriber import DeepgramTranscriber
 
 # Load environment variables from project root .env file
@@ -83,25 +84,16 @@ audio_engine = AudioEngine()
 transcriber: Optional[DeepgramTranscriber] = None
 coach = Coach()
 
-# Initialize LLM provider based on config
-if Config.LLM_PROVIDER == "mock":
-    from backend.llm_provider import MockLLMProvider
+# Initialize LLM provider
+llm_provider = get_provider()
+print(f"[MAIN] Using LLM provider: {type(llm_provider).__name__}")
 
-    llm_provider = MockLLMProvider()
-    print("[MAIN] Using MOCK LLM provider for testing")
-elif Config.LLM_PROVIDER == "gemini":
-    llm_provider = GeminiProvider()
-    print("[MAIN] Using Gemini LLM provider")
-else:
-    # Default to Gemini for backward compatibility
-    llm_provider = GeminiProvider()
-    print("[MAIN] Using Gemini LLM provider (default)")
+# Initialize results store
+results_store = ResultsStore()
 
-signals_analyzer = SignalsAnalyzer(
-    llm_provider=llm_provider,
-    cooldown_seconds=Config.ANALYSIS_COOLDOWN_SECONDS,
-    min_new_lines=Config.ANALYSIS_MIN_NEW_LINES,
-)
+# Transcript buffer (bounded deque for transcript history)
+from collections import deque
+transcript_buffer = deque(maxlen=2000)  # Keep last 2000 final transcripts (~30min at 1 line/sec)
 
 transcript_queue = Queue()  # Thread-safe queue for transcript events
 
@@ -117,14 +109,10 @@ def on_transcript_event(stream: str, text: str, is_final: bool):
     event = TranscriptEvent(ts=time.time(), stream=stream, text=text, is_final=is_final)
     transcript_queue.put(event)
 
-    # Log with appropriate prefix
+    # Add final transcripts to buffer for analysis
     if is_final:
+        transcript_buffer.append(event)
         print(f"[TRANSCRIPT][FINAL] Stream {stream}: {text[:50]}{'...' if len(text) > 50 else ''}")
-
-        # Add to signals analyzer and check if analysis should trigger
-        if signals_analyzer.add_final_transcript(event):
-            # Trigger analysis in background
-            signals_analyzer.analyze_async()
     else:
         print(f"[TRANSCRIPT][INTERIM] Stream {stream}: {text[:30]}{'...' if len(text) > 30 else ''}")
 
@@ -161,9 +149,23 @@ async def favicon():
 
 @app.get("/", response_class=HTMLResponse)
 async def serve_ui():
-    """Serve the main UI page."""
-    with open("backend/ui.html", encoding="utf-8") as f:
-        return HTMLResponse(content=f.read())
+    """Serve the main UI page (React frontend in production, redirects to dev server in dev)."""
+    # In production, serve the built React app
+    # For development, the React app runs on port 3000 via Vite
+    return HTMLResponse(content="""
+    <!DOCTYPE html>
+    <html>
+      <head>
+        <title>AI Shadow Coach</title>
+      </head>
+      <body>
+        <h1>AI Shadow Coach Backend</h1>
+        <p>The backend is running on port 8000.</p>
+        <p>For development: Start the React frontend with <code>npm run dev</code> in the frontend directory (port 3000).</p>
+        <p>For production: Build the frontend with <code>npm run build</code> and serve the dist folder.</p>
+      </body>
+    </html>
+    """)
 
 
 @app.post("/audio/start")
@@ -199,8 +201,33 @@ async def audio_stop():
 
 @app.get("/audio/status")
 async def audio_status():
-    """Get audio engine status."""
-    return audio_engine.get_status()
+    """Get audio engine status including speech tracking."""
+    status = audio_engine.get_status()
+    
+    # Add speech tracking from transcriber if available
+    if transcriber and hasattr(transcriber, 'streams'):
+        speech_status = {}
+        current_time = time.time()
+        
+        for stream_label in ['A', 'B']:
+            stream_state = transcriber.streams.get(stream_label)
+            if stream_state:
+                with stream_state.lock:
+                    speech_age = current_time - stream_state.last_speech_ts if stream_state.last_speech_ts > 0 else 999.0
+                    total_frames = stream_state.audio_enqueued_count
+                    silence_ratio = stream_state.silent_frame_count / total_frames if total_frames > 0 else 0.0
+                    
+                    speech_status[stream_label] = {
+                        'last_speech_age_seconds': speech_age,
+                        'silence_ratio': silence_ratio,
+                        'mic_silent': speech_age > 60.0,  # Silent for more than 60 seconds
+                        'speech_rms_threshold': stream_state.speech_rms_threshold,
+                    }
+        
+        if speech_status:
+            status['speech_tracking'] = speech_status
+    
+    return status
 
 
 @app.get("/transcript/stream")
@@ -390,16 +417,173 @@ async def health():
         return {"status": "error", "timestamp": time.time(), "error": str(e)}
 
 
+
+
+# Request models for analysis
+class AnalysisRequest(BaseModel):
+    lookback_minutes: float
+    speaker_filter: Optional[str] = None  # "A", "B", or None
+
+
+def _handle_analysis_request(
+    tool_name: str,
+    request: AnalysisRequest,
+    analyze_func,
+) -> dict:
+    """Common handler for analysis requests with full instrumentation.
+    
+    Args:
+        tool_name: Name of the analysis tool
+        request: Analysis request parameters
+        analyze_func: LLM provider analysis function to call
+        
+    Returns:
+        Response dict with result and metadata
+    """
+    try:
+        print(f"\n[ANALYZE/{tool_name.upper()}] === Starting Analysis ===")
+        print(f"[ANALYZE/{tool_name.upper()}] Requested lookback: {request.lookback_minutes}m, Speaker filter: {request.speaker_filter}")
+        print(f"[ANALYZE/{tool_name.upper()}] Transcript buffer size: {len(transcript_buffer)} events")
+        
+        # Get transcript window
+        window, window_meta = get_transcript_window(
+            list(transcript_buffer),
+            request.lookback_minutes,
+            request.speaker_filter
+        )
+        
+        if not window:
+            error_msg = "No transcript available in selected window"
+            if window_meta["final_events_in_buffer"] == 0:
+                error_msg = "No transcript recorded yet. Wait for speech to be transcribed."
+            elif window_meta["final_events_in_buffer"] > 0:
+                buffer_duration = (window_meta["latest_ts"] - window_meta["earliest_ts"]) / 60.0
+                if buffer_duration < request.lookback_minutes:
+                    error_msg = f"Only {buffer_duration:.1f} minutes of transcript available. Try shorter lookback or wait for more speech."
+                elif request.speaker_filter:
+                    error_msg = f"No transcript from Speaker {request.speaker_filter} in selected window. Try 'All speakers' or wait for more speech."
+            print(f"[ANALYZE/{tool_name.upper()}] ERROR: {error_msg}")
+            return {"error": error_msg, "meta": window_meta}
+        
+        # Compress transcript
+        compressed, compress_meta = compress_transcript_window(window)
+        
+        # Run analysis
+        print(f"[ANALYZE/{tool_name.upper()}] Running LLM analysis on {len(window)} events...")
+        result = analyze_func(compressed)
+        print(f"[ANALYZE/{tool_name.upper()}] Analysis complete: {result}")
+        
+        # Store result
+        result_id = results_store.add_result(
+            tool_name,
+            request.lookback_minutes,
+            request.speaker_filter,
+            result
+        )
+        
+        # Build response with metadata
+        response = {
+            "id": result_id,
+            "tool": tool_name,
+            "timestamp": time.time(),
+            "lookback_minutes": request.lookback_minutes,
+            "result": result,
+            "meta": {
+                **window_meta,
+                **compress_meta,
+            }
+        }
+        
+        print(f"[ANALYZE/{tool_name.upper()}] === Analysis Complete ===\n")
+        return response
+    except Exception as e:
+        print(f"[ANALYZE/{tool_name.upper()}] EXCEPTION: {e}")
+        import traceback
+        traceback.print_exc()
+        return {"error": str(e), "timestamp": time.time()}
+
+
+# Analysis tool endpoints
+@app.post("/analyze/socratic")
+async def analyze_socratic(request: AnalysisRequest):
+    """Generate one Socratic question from transcript window."""
+    return _handle_analysis_request("socratic", request, llm_provider.analyze_socratic)
+
+
+@app.post("/analyze/factcheck")
+async def analyze_factcheck(request: AnalysisRequest):
+    """Extract and analyze factual claims from transcript window."""
+    return _handle_analysis_request("factcheck", request, llm_provider.analyze_factcheck)
+
+
+@app.post("/analyze/goodfaith")
+async def analyze_goodfaith(request: AnalysisRequest):
+    """Analyze conversational good faith from transcript window."""
+    return _handle_analysis_request("goodfaith", request, llm_provider.analyze_goodfaith)
+
+
+@app.post("/analyze/steelman")
+async def analyze_steelman(request: AnalysisRequest):
+    """Generate steelman arguments and identify crux from transcript window."""
+    return _handle_analysis_request("steelman", request, llm_provider.analyze_steelman)
+
+
+@app.post("/analyze/fallacy")
+async def analyze_fallacy(request: AnalysisRequest):
+    """Identify logical fallacies from transcript window."""
+    return _handle_analysis_request("fallacy", request, llm_provider.analyze_fallacy)
+
+
+@app.post("/analyze/changemind")
+async def analyze_changemind(request: AnalysisRequest):
+    """Analyze belief update conditions from transcript window."""
+    return _handle_analysis_request("changemind", request, llm_provider.analyze_changemind)
+
+
+# Result management endpoints
+@app.get("/analyze/{tool}")
+async def get_tool_results(tool: str):
+    """Get all results for a specific tool."""
+    try:
+        results = results_store.get_results(tool)
+        return {"tool": tool, "results": results}
+    except ValueError as e:
+        return {"error": str(e)}, 400
+
+
+@app.delete("/analyze/{tool}/{result_id}")
+async def delete_result(tool: str, result_id: str):
+    """Delete a specific result."""
+    try:
+        success = results_store.delete_result(tool, result_id)
+        if success:
+            return {"success": True, "tool": tool, "result_id": result_id}
+        else:
+            return {"error": "Result not found"}, 404
+    except ValueError as e:
+        return {"error": str(e)}, 400
+
+
+@app.delete("/analyze/{tool}")
+async def clear_tool_results(tool: str):
+    """Clear all results for a specific tool."""
+    try:
+        count = results_store.clear_tool(tool)
+        return {"success": True, "tool": tool, "cleared": count}
+    except ValueError as e:
+        return {"error": str(e)}, 400
+
+
 @app.get("/signals/current")
 async def signals_current():
-    """Get current 4 signals analysis."""
-    return signals_analyzer.get_current_signals()
+    """Get current 4 signals analysis (DEPRECATED - kept for backwards compatibility)."""
+    return {"error": "This endpoint has been replaced with /analyze/* endpoints"}
 
 
 @app.post("/signals/refresh")
 async def signals_refresh():
-    """Force refresh of signals analysis, bypassing cooldown."""
-    return signals_analyzer.force_refresh()
+    """Force refresh of signals analysis (DEPRECATED)."""
+    return {"error": "This endpoint has been replaced with /analyze/* endpoints"}
 
 
 if __name__ == "__main__":

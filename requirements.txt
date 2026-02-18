@@ -8,3 +8,4 @@ python-dotenv==1.0.0
 deepgram-sdk>=3.0.0
 google-genai>=1.0.0
 numpy>=1.24.0
+tiktoken>=0.5.0
